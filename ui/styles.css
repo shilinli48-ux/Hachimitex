@@ -2179,6 +2179,91 @@ body.alt-held .code-editor { cursor: alias; }
   flex-shrink: 0;
 }
 
+/* ---------- In-App Check for Updates & Hot Updater ---------- */
+.update-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 99px;
+  border: 1px solid rgba(0, 122, 255, 0.30);
+  background: var(--accent-soft);
+  color: var(--primary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+.update-pill-btn:hover {
+  background: rgba(0, 122, 255, 0.18);
+  border-color: rgba(0, 122, 255, 0.45);
+}
+.update-pill-btn.ready-restart {
+  border-color: rgba(52, 199, 89, 0.38);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.update-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.update-ver-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.update-ver-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.update-ver-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.update-ver-num {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+.update-ver-arrow {
+  color: var(--text-muted);
+  font-size: 15px;
+}
+.update-notes-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+.update-notes-box {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 185px;
+  overflow-y: auto;
+}
+
 /* ---------- Floating Apple Toast ---------- */
 .toast {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);

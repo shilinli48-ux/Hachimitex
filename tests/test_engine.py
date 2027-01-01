@@ -1605,6 +1605,133 @@ A & B & C \\
                 self.assertEqual(inv["file"], "main.tex")
                 self.assertIn(int(inv["line"]), (3, 4))
 
+    def test_22_hot_updater_and_override_finder(self) -> None:
+        """Verify semantic versioning, atomic hot-update install/rollback, win_app override finder, and update HTTP APIs."""
+        import importlib.util
+        import io
+        import time
+        import zipfile
+        from engine.version import APP_VERSION, is_newer_version, parse_version
+        from engine.updater import apply_hot_update_bytes, get_override_dir, read_override_version
+
+        # 1. Version parsing and comparison
+        self.assertEqual(parse_version("v0.3.5"), (0, 3, 5))
+        self.assertEqual(parse_version("1.2.10-beta"), (1, 2, 10))
+        self.assertTrue(is_newer_version("0.3.6", "0.3.5"))
+        self.assertFalse(is_newer_version("0.3.5", "0.3.5"))
+        self.assertFalse(is_newer_version("0.3.4", "0.3.5"))
+
+        def make_hot_zip(version: str, bad_syntax: bool = False, omit_ui: bool = False) -> bytes:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("VERSION", f"{version}\n")
+                zf.writestr("engine/__init__.py", "")
+                zf.writestr("engine/version.py", f'APP_VERSION = "{version}"\n')
+                zf.writestr(
+                    "engine/server.py",
+                    "def broken(:\n" if bad_syntax else "SERVER_MARKER = True\n",
+                )
+                if not omit_ui:
+                    zf.writestr("ui/index.html", "<!doctype html><title>Hachimitex</title>")
+                    zf.writestr("ui/app.js", "console.log('ok');")
+                    zf.writestr("ui/reference.js", "window.HACHIMITEX_REF = {};")
+                    zf.writestr("ui/styles.css", "body{}")
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "appdata"
+            data_dir.mkdir(parents=True, exist_ok=True)
+
+            # 2. Valid hot-update installs atomically into data_dir/app_override
+            res_ok = apply_hot_update_bytes(make_hot_zip("0.3.9"), data_dir, expected_version="0.3.9")
+            self.assertTrue(res_ok["ok"])
+            self.assertEqual(res_ok["installed_version"], "0.3.9")
+            self.assertEqual(read_override_version(data_dir), "0.3.9")
+            self.assertTrue((get_override_dir(data_dir) / "engine" / "server.py").is_file())
+
+            # 3. Broken Python syntax in a newer zip is rejected AND preserves previous v0.3.9 override!
+            with self.assertRaises(SyntaxError):
+                apply_hot_update_bytes(make_hot_zip("0.4.0", bad_syntax=True), data_dir, expected_version="0.4.0")
+            self.assertEqual(read_override_version(data_dir), "0.3.9")
+
+            # 4. Incomplete zip missing UI is rejected AND preserves previous v0.3.9 override!
+            with self.assertRaises(ValueError):
+                apply_hot_update_bytes(make_hot_zip("0.4.1", omit_ui=True), data_dir, expected_version="0.4.1")
+            self.assertEqual(read_override_version(data_dir), "0.3.9")
+
+            # 5. win_app._activate_hot_override_if_newer activates strictly newer override & ignores older ones
+            spec = importlib.util.spec_from_file_location("_test_win_app", ROOT / "desktop" / "win_app.py")
+            assert spec and spec.loader
+            win_app = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(win_app)
+
+            old_meta = list(sys.meta_path)
+            old_path = list(sys.path)
+            try:
+                active_root, finder = win_app._activate_hot_override_if_newer(ROOT, data_dir)
+                self.assertIsNotNone(finder)
+                self.assertEqual(active_root.resolve(), get_override_dir(data_dir).resolve())
+                # Finder intercepts engine.version from app_override and ignores non-engine modules
+                ov_spec = finder.find_spec("engine.version")
+                self.assertIsNotNone(ov_spec)
+                self.assertEqual(Path(str(ov_spec.origin)).resolve(), (get_override_dir(data_dir) / "engine" / "version.py").resolve())
+                self.assertIsNone(finder.find_spec("json"))
+            finally:
+                sys.meta_path[:] = old_meta
+                sys.path[:] = old_path
+
+            # Older override (0.1.0 <= current APP_VERSION) must be ignored
+            older_data = Path(tmp) / "appdata_old"
+            older_data.mkdir()
+            apply_hot_update_bytes(make_hot_zip("0.1.0"), older_data)
+            active_old, finder_old = win_app._activate_hot_override_if_newer(ROOT, older_data)
+            self.assertIsNone(finder_old)
+            self.assertEqual(active_old.resolve(), ROOT.resolve())
+
+            # 6. HTTP /api/status returns version and /api/update/relaunch invokes callback cleanly
+            ctx = AppContext(ROOT, Path(tmp) / "srv_data", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            relaunch_called = []
+            ctx.relaunch_callback = lambda: relaunch_called.append(True)
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                head, _, payload = sock._out.getvalue().partition(b"\r\n\r\n")
+                return int(head.splitlines()[0].decode().split()[1]), json.loads(payload.decode())
+
+            code, st = invoke("GET", "/api/status")
+            self.assertEqual(code, 200)
+            self.assertEqual(st.get("version"), APP_VERSION)
+
+            code, rl = invoke("POST", "/api/update/relaunch", {})
+            self.assertEqual(code, 200)
+            self.assertTrue(rl.get("relaunching"))
+            time.sleep(0.35)
+            self.assertTrue(relaunch_called)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

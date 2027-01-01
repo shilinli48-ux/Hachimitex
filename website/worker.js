@@ -13,6 +13,7 @@ const ALLOWED_ASSETS = new Set([
   "Hachimitex-macOS.dmg",
   "Hachimitex-macOS.zip",
   "Hachimitex-Windows-x64.zip",
+  "Hachimitex-HotUpdate.zip",
 ]);
 const TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.]+)?$/;
 
@@ -121,6 +122,7 @@ export default {
           name: data.name,
           published_at: data.published_at,
           html_url: data.html_url,
+          body: (data.body || "").slice(0, 1800),
           assets: (data.assets || []).map((a) => ({
             name: a.name,
             size: a.size,

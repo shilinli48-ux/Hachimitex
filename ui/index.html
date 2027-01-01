@@ -80,6 +80,11 @@
     </div>
 
     <div class="topbar-right">
+      <button id="btnUpdateNotice" class="update-pill-btn hidden" data-tip="发现 Hachimitex 新版本，点击一键增量更新" aria-label="发现新版本">
+        <span class="update-pill-dot"></span>
+        <span id="updateNoticeLabel">有新版本</span>
+      </button>
+
       <button id="btnApiSettings" class="icon-btn icon-btn-badged" data-tip="大模型 API 设置 · 离线演示" aria-label="模型 API 设置">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <path d="M10 3.2 11.6 7.8 16.2 9.4 11.6 11 10 15.6 8.4 11 3.8 9.4 8.4 7.8 10 3.2Z"/>
@@ -1000,6 +1005,13 @@
                 <span class="switch-track"></span>
               </label>
             </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.3.5</span></div>
+                <div class="setting-sub">仅拉取约 150 KB 增量代码包，1 秒升级，无需重新下载完整安装包</div>
+              </div>
+              <button id="btnCheckUpdateFromSettings" type="button" class="btn btn-tinted">检查更新</button>
+            </div>
           </div>
           <div class="btn-row" style="margin-top:12px;">
             <button id="btnSettingsOpenApi" type="button" class="btn btn-tinted">配置大模型 API（BYOK）</button>
@@ -1049,7 +1061,10 @@
       </div>
       <div class="modal-footer modal-footer-between">
         <span class="muted-hint" style="padding:0;">提示：点击任意「符号」或「语法模板」可直接插入当前光标处；点击「写入导言区」可直接添加宏包。</span>
-        <button class="btn btn-subtle" data-close="modalHelp">完成</button>
+        <div class="modal-footer-right">
+          <button id="btnCheckUpdateFromHelp" type="button" class="btn btn-tinted">检查更新</button>
+          <button class="btn btn-subtle" data-close="modalHelp">完成</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1093,6 +1108,47 @@
       <div class="modal-footer modal-footer-between">
         <span id="projHubFooterInfo" class="muted-hint" style="padding:0;">提示：左上角项目下拉框也可直接点选 ☁ 云端论文一键同步打开。</span>
         <button class="btn btn-subtle" data-close="modalProjectHub">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 10: In-App Check for Updates & Lightweight 1-Second Hot Updater -->
+  <div id="modalUpdate" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>检查软件更新</h3>
+        <button class="modal-close" data-close="modalUpdate" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="update-ver-card">
+          <div class="update-ver-col">
+            <span class="update-ver-label">当前版本</span>
+            <strong id="updateCurrentVer" class="update-ver-num">v0.3.5</strong>
+          </div>
+          <span class="update-ver-arrow">→</span>
+          <div class="update-ver-col">
+            <span class="update-ver-label">云端最新</span>
+            <strong id="updateLatestVer" class="update-ver-num">检查中…</strong>
+          </div>
+          <span id="updateStatusBadge" class="badge badge-muted">检查中</span>
+        </div>
+
+        <div id="updateStatusMsg" class="info-box" style="margin-top:12px;">正在连接更新服务器检查最新版本…</div>
+
+        <div id="updateNotesWrap" class="hidden" style="margin-top:12px;">
+          <div class="update-notes-title">更新日志</div>
+          <pre id="updateNotesBody" class="update-notes-box"></pre>
+        </div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button id="btnUpdateOpenWebsite" type="button" class="link-btn-accent">前往官网下载完整版 ↗</button>
+        <div class="modal-footer-right">
+          <button id="btnRunCheckUpdate" type="button" class="btn btn-subtle">重新检查</button>
+          <button id="btnApplyHotUpdate" type="button" class="btn btn-primary hidden">一键增量更新</button>
+          <button id="btnRelaunchAfterUpdate" type="button" class="btn btn-primary hidden">立即重启生效</button>
+        </div>
       </div>
     </div>
   </div>

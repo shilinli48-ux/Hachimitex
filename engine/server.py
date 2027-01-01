@@ -53,6 +53,8 @@ from .parser import parse_latex
 from .sync import WorkspaceStore
 from .synctex import forward_sync, inverse_sync
 from .templates import TEMPLATES
+from .updater import check_for_updates, download_and_apply_hot_update
+from .version import APP_VERSION
 
 
 class AppContext:
@@ -71,6 +73,7 @@ class AppContext:
         self.last_activity: float = time.time()
         self.has_client_connected: bool = False
         self.window_closed_at: Optional[float] = None
+        self.relaunch_callback: Optional[object] = None
         self._oauth_lock = threading.Lock()
         self.pending_web_oauth: Dict[str, Dict[str, object]] = {}
         self._bootstrap_templates()
@@ -460,6 +463,7 @@ def make_handler(ctx: AppContext):
                     200,
                     {
                         "ok": True,
+                        "version": APP_VERSION,
                         "platform": sys.platform,
                         "engines": engines,
                         "pdfrender": has_raster,
@@ -470,6 +474,10 @@ def make_handler(ctx: AppContext):
                         ],
                     },
                 )
+                return
+
+            if path == "/api/update/check":
+                self._send_json(200, check_for_updates(ctx.data_dir, current_version=APP_VERSION))
                 return
 
             if path == "/api/projects":
@@ -1423,6 +1431,22 @@ def make_handler(ctx: AppContext):
 
             if path == "/api/github/sync-all":
                 self._send_json(200, ctx.store.github_sync_all_local())
+                return
+
+            # 10. In-app Lightweight Hot Updater (~150 KB incremental engine + UI update)
+            if path == "/api/update/apply":
+                tag = str(body.get("tag") or "").strip()
+                res = download_and_apply_hot_update(ctx.data_dir, current_version=APP_VERSION, tag=tag)
+                self._send_json(200, res)
+                return
+
+            if path == "/api/update/relaunch":
+                cb = getattr(ctx, "relaunch_callback", None)
+                if callable(cb):
+                    self._send_json(200, {"ok": True, "relaunching": True})
+                    threading.Timer(0.25, cb).start()
+                    return
+                self._send_json(200, {"ok": True, "relaunching": False})
                 return
 
             if path == "/api/open-url":

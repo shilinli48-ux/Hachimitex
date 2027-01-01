@@ -19,6 +19,7 @@ window.HACHIMITEX_REF = {
     { id: "sidebar", title: "收起 / 展开左侧导航栏", desc: "折叠章节大纲与文件列表以获得更大写作与预览视野", shortcut: "⌘\\" },
     { id: "export_zip", title: "导出投稿 / arXiv 干净源码包", desc: "一键打包 .zip，可选去 % 注释并附带 .bbl 与插图", shortcut: "工具栏" },
     { id: "settings", title: "打开偏好设置", desc: "调整字号、缩进、高亮/补全开关与编译自动同步偏好", shortcut: "⌘," },
+    { id: "check_update", title: "检查软件更新（秒级增量更新）", desc: "检查云端最新版本并一键拉取约 150 KB 增量代码包，无需重下大安装包", shortcut: "设置" },
     { id: "api_guide", title: "小白 API 配置教程（DeepSeek / Gemini）", desc: "手把手教你获取 DeepSeek、Google Gemini、硅基流动或本地 Ollama 并一键填入", shortcut: "⌘/" },
     { id: "tex_guide", title: "TeX 编译引擎说明与安装引导", desc: "查看本机 TeX 引擎、内置 Tectonic 说明及 Windows MiKTeX / macOS MacTeX 一键安装命令", shortcut: "⌘/" },
     { id: "help", title: "打开帮助与 LaTeX 速查手册", desc: "随时搜索并点击插入数学符号、语法模板与常用宏包", shortcut: "⌘/" },

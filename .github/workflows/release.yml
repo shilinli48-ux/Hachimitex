@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.4)"
+        description: "Release tag (e.g. v0.3.5)"
         required: true
-        default: "v0.3.4"
+        default: "v0.3.5"
 
 permissions:
   contents: write
@@ -133,6 +133,34 @@ jobs:
           path: all_assets
           merge-multiple: true
 
+      - name: Build lightweight incremental hot-update bundle (~150 KB)
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, zipfile
+          from pathlib import Path
+
+          tag = os.environ.get("RELEASE_TAG", "v0.3.5").strip()
+          ver = tag.lstrip("vV") or "0.3.5"
+          out_zip = Path("all_assets/Hachimitex-HotUpdate.zip")
+          out_zip.parent.mkdir(parents=True, exist_ok=True)
+          skip_names = {".DS_Store", "Thumbs.db"}
+
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              zf.writestr("VERSION", ver + "\n")
+              for folder in ("engine", "ui"):
+                  base = Path(folder)
+                  for fp in sorted(base.rglob("*")):
+                      if not fp.is_file():
+                          continue
+                      if "__pycache__" in fp.parts or fp.name in skip_names or fp.suffix in (".pyc", ".pyo"):
+                          continue
+                      zf.write(fp, fp.as_posix())
+
+          print(f"Built {out_zip} ({out_zip.stat().st_size} bytes) for version {ver}")
+          PYEOF
+
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -150,6 +178,8 @@ jobs:
           - **Windows (64位绿色便携版)**：下载 `Hachimitex-Windows-x64.zip`，解压到任意目录后双击 `Hachimitex.exe` 即可直接编译出 PDF（已内置 **Tectonic** 编译引擎 + **PyMuPDF** 高清分页渲染 + **纯 Python SyncTeX** 双向跳转，彻底免安装配置；如需完全离线编译复杂中文/学位模板，也支持自动识别本机 MiKTeX / TeX Live）。
 
           ### 核心特性
+          - **内置检查更新 & 秒级增量热更新**：支持在设置/帮助/菜单栏一键检查更新，未来小版本升级仅需拉取约 **150 KB** 的 `Hachimitex-HotUpdate.zip`，1 秒完成并保留全部本地项目、API Key 与登录状态，无需重新下载完整安装包
+          - **Overleaf 式云端 + 本机统一论文库（`⌘O`）**：登录 GitHub 后跨 Mac / Windows 直接看到所有云端论文，一键拉取打开（即使 Windows 未装 Git 也可自动下载源码包）
           - **开箱免装 TeX 编译**：内置轻量级 Tectonic 引擎（按需自动缓存宏包），同时无缝兼容本机 XeLaTeX / pdfLaTeX / LuaLaTeX / BibTeX / Biber + 自动补全缺失宏包 + 实时 AST 诊断 + 内置 TeX 引擎安装引导
           - 高清分页 PDF 预览 + 源码 ↔ PDF SyncTeX 双向跳转（无外置 synctex CLI 时自动启用内置纯 Python SyncTeX 解析器）
           - 语法高亮 + 上下文智能补全（`\cite` / `\ref` / `\begin` / 插图 / 宏命令）

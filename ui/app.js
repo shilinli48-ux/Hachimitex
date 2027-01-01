@@ -64,6 +64,11 @@ const state = {
   acState: { open: false, items: [], activeIdx: 0, replaceStart: 0, replaceEnd: 0, kind: "" },
   editorPrefs: { fontSize: 13, tabSize: 2, syntaxHighlight: true, autocomplete: true },
   activeHelpTab: "guide",
+  appVersion: "0.3.5",
+  updateInfo: null,
+  checkingUpdate: false,
+  applyingUpdate: false,
+  updateAppliedPendingRestart: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -114,6 +119,9 @@ async function init() {
   startWindowHeartbeat();
   bindEvents();
   const status = await api("GET", "/api/status");
+  state.appVersion = status.version || "0.3.5";
+  if ($("settingsVersionText")) $("settingsVersionText").textContent = `v${state.appVersion}`;
+  if ($("updateCurrentVer")) $("updateCurrentVer").textContent = `v${state.appVersion}`;
   state.settings = status.settings;
   state.engines = status.engines || {};
   state.hasPdfRender = Boolean(status.pdfrender);
@@ -132,6 +140,8 @@ async function init() {
   if (state.github && state.github.logged_in) {
     refreshGitHubRepos({ silent: true, notifyCloudPapers: true }).catch(() => {});
   }
+  // Quietly check for new versions in background (zero startup slowdown; subtle pill only shows if newer)
+  setTimeout(() => runCheckUpdate({ silent: true }).catch(() => {}), 4000);
 }
 
 function renderEnvBadges(engines, hasPdfRender) {
@@ -4439,6 +4449,34 @@ function bindEvents() {
     $("btnCloudSync").click();
   });
 
+  // In-App Check for Updates & Hot Updater
+  if ($("btnUpdateNotice")) $("btnUpdateNotice").addEventListener("click", () => openUpdateModal());
+  if ($("btnCheckUpdateFromSettings")) {
+    $("btnCheckUpdateFromSettings").addEventListener("click", () => {
+      closeModal("modalSettings");
+      openUpdateModal();
+    });
+  }
+  if ($("btnCheckUpdateFromHelp")) {
+    $("btnCheckUpdateFromHelp").addEventListener("click", () => {
+      closeModal("modalHelp");
+      openUpdateModal();
+    });
+  }
+  if ($("btnRunCheckUpdate")) $("btnRunCheckUpdate").addEventListener("click", () => runCheckUpdate({ silent: false }));
+  if ($("btnApplyHotUpdate")) $("btnApplyHotUpdate").addEventListener("click", () => runApplyHotUpdate());
+  if ($("btnRelaunchAfterUpdate")) $("btnRelaunchAfterUpdate").addEventListener("click", () => relaunchApp());
+  if ($("btnUpdateOpenWebsite")) {
+    $("btnUpdateOpenWebsite").addEventListener("click", async () => {
+      const targetUrl = (state.updateInfo && state.updateInfo.website_url) || "https://hachimitex.pages.dev";
+      try {
+        await api("POST", "/api/open-url", { url: targetUrl });
+      } catch {
+        window.open(targetUrl, "_blank", "noopener");
+      }
+    });
+  }
+
   // Modal close buttons
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => closeModal(btn.dataset.close));
@@ -4530,6 +4568,7 @@ function executeCommandById(cmdId) {
     case "sidebar": return toggleSidebar();
     case "export_zip": return $("btnExportZip").click();
     case "settings": return openSettingsModal();
+    case "check_update": return openUpdateModal();
     case "api_guide": return openHelpModal("api");
     case "tex_guide": return openHelpModal("tex");
     case "help": return openHelpModal();
@@ -4559,7 +4598,7 @@ function renderSettingsCommands() {
   const container = $("settingsCommandList");
   const ref = window.HACHIMITEX_REF;
   if (!container || !ref) return;
-  const runnable = new Set(["compile", "project_hub", "save", "undo", "redo", "find", "replace", "jump_pdf", "translate", "bib", "sidebar", "export_zip", "api_guide", "tex_guide", "help"]);
+  const runnable = new Set(["compile", "project_hub", "save", "undo", "redo", "find", "replace", "jump_pdf", "translate", "bib", "sidebar", "export_zip", "check_update", "api_guide", "tex_guide", "help"]);
   container.innerHTML = ref.COMMANDS.map(
     (c) => `
     <div class="ref-cmd-row">
@@ -5012,8 +5051,211 @@ function renderHelpTab(tabName) {
   }
 }
 
+/* ---------- In-App Check for Updates & Lightweight Hot Updater ---------- */
+function formatBytesShort(bytes) {
+  const n = Number(bytes || 0);
+  if (!n || n <= 0) return "约 150 KB";
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function updateTopbarUpdatePill() {
+  const pill = $("btnUpdateNotice");
+  const label = $("updateNoticeLabel");
+  if (!pill || !label) return;
+  const info = state.updateInfo;
+  const pendingRestart = state.updateAppliedPendingRestart || Boolean(info && info.pending_restart);
+  if (pendingRestart) {
+    const v = (info && info.installed_version) || (info && info.latest_version) || "";
+    label.textContent = v ? `v${v} 待重启` : "更新待重启";
+    pill.classList.remove("hidden");
+    pill.classList.add("ready-restart");
+    pill.dataset.tip = "增量更新已就绪，点击立即重启 Hachimitex 生效";
+  } else if (info && info.has_update) {
+    label.textContent = info.latest_tag ? `新版本 ${info.latest_tag}` : "有新版本";
+    pill.classList.remove("hidden");
+    pill.classList.remove("ready-restart");
+    pill.dataset.tip = `发现新版本 ${info.latest_tag || ""}，点击 1 秒增量更新（无需重下完整版）`;
+  } else {
+    pill.classList.add("hidden");
+    pill.classList.remove("ready-restart");
+  }
+}
+
+function renderUpdateModal(errorMsg = "") {
+  const curEl = $("updateCurrentVer");
+  const latEl = $("updateLatestVer");
+  const badgeEl = $("updateStatusBadge");
+  const msgEl = $("updateStatusMsg");
+  const notesWrap = $("updateNotesWrap");
+  const notesBody = $("updateNotesBody");
+  const btnCheck = $("btnRunCheckUpdate");
+  const btnApply = $("btnApplyHotUpdate");
+  const btnRelaunch = $("btnRelaunchAfterUpdate");
+  if (!curEl || !latEl || !badgeEl || !msgEl) return;
+
+  curEl.textContent = `v${state.appVersion || "0.3.5"}`;
+  if (btnCheck) btnCheck.disabled = state.checkingUpdate || state.applyingUpdate;
+
+  if (state.checkingUpdate) {
+    latEl.textContent = "检查中…";
+    badgeEl.className = "badge badge-muted";
+    badgeEl.textContent = "检查中";
+    msgEl.textContent = "正在连接云端更新服务器（hachimitex.pages.dev），通常不到 1 秒…";
+    if (btnApply) btnApply.classList.add("hidden");
+    if (btnRelaunch) btnRelaunch.classList.add("hidden");
+    return;
+  }
+
+  if (errorMsg) {
+    latEl.textContent = "检查失败";
+    badgeEl.className = "badge badge-err";
+    badgeEl.textContent = "网络异常";
+    msgEl.textContent = errorMsg;
+    if (btnApply) btnApply.classList.add("hidden");
+    if (btnRelaunch) btnRelaunch.classList.add("hidden");
+    return;
+  }
+
+  const info = state.updateInfo;
+  if (!info) return;
+
+  const latestTag = info.latest_tag || (info.latest_version ? `v${info.latest_version}` : "—");
+  latEl.textContent = latestTag;
+
+  if (info.notes && info.notes.trim()) {
+    notesWrap.classList.remove("hidden");
+    notesBody.textContent = info.notes.trim();
+  } else {
+    notesWrap.classList.add("hidden");
+  }
+
+  const pendingRestart = state.updateAppliedPendingRestart || Boolean(info.pending_restart);
+
+  if (pendingRestart) {
+    badgeEl.className = "badge badge-ok";
+    badgeEl.textContent = "待重启生效";
+    msgEl.textContent = `✅ 已完成增量更新至 v${info.installed_version || info.latest_version}！点击「立即重启生效」即可使用最新版本，你的本地项目、API Key 与 GitHub 登录状态全部保留。`;
+    if (btnApply) btnApply.classList.add("hidden");
+    if (btnRelaunch) btnRelaunch.classList.remove("hidden");
+  } else if (info.has_update) {
+    badgeEl.className = "badge badge-ok";
+    badgeEl.textContent = "发现新版本";
+    if (info.hot_update_available) {
+      const sz = formatBytesShort(info.hot_update_size);
+      msgEl.textContent = `发现新版本 ${latestTag}！本次支持秒级增量热更新（仅需下载 ${sz}），不用重新下载上百 MB 的完整安装包，项目与配置自动保留。`;
+      if (btnApply) {
+        btnApply.textContent = `一键增量更新（${sz}）`;
+        btnApply.classList.remove("hidden");
+        btnApply.disabled = state.applyingUpdate;
+      }
+    } else {
+      msgEl.textContent = `发现新版本 ${latestTag}。该版本包含底层运行时升级，请点击左下角「前往官网下载完整版」覆盖安装（项目与登录信息自动保留）。`;
+      if (btnApply) btnApply.classList.add("hidden");
+    }
+    if (btnRelaunch) btnRelaunch.classList.add("hidden");
+  } else {
+    badgeEl.className = "badge badge-ok";
+    badgeEl.textContent = "已是最新";
+    msgEl.textContent = `当前 v${state.appVersion} 已是最新正式版本，无需更新。以后每次小版本迭代均可通过此处 1 秒增量升级。`;
+    if (btnApply) btnApply.classList.add("hidden");
+    if (btnRelaunch) btnRelaunch.classList.add("hidden");
+  }
+}
+
+function openUpdateModal() {
+  openModal("modalUpdate");
+  if (state.updateInfo && !state.checkingUpdate) {
+    renderUpdateModal();
+    // Refresh in background unless already pending restart
+    if (!state.updateAppliedPendingRestart) {
+      runCheckUpdate({ silent: false });
+    }
+  } else {
+    runCheckUpdate({ silent: false });
+  }
+}
+
+async function runCheckUpdate({ silent = false } = {}) {
+  if (state.checkingUpdate) return;
+  state.checkingUpdate = true;
+  if (!silent) renderUpdateModal();
+  try {
+    const res = await api("GET", "/api/update/check");
+    state.updateInfo = res;
+    if (res.current_version) state.appVersion = res.current_version;
+    if (res.pending_restart) state.updateAppliedPendingRestart = true;
+    updateTopbarUpdatePill();
+    if (!silent) renderUpdateModal();
+  } catch (err) {
+    if (!silent) {
+      renderUpdateModal(`检查更新失败：${err.message}`);
+    }
+  } finally {
+    state.checkingUpdate = false;
+    if (!silent && state.updateInfo) renderUpdateModal();
+  }
+}
+
+async function runApplyHotUpdate() {
+  if (state.applyingUpdate) return;
+  state.applyingUpdate = true;
+  const btn = $("btnApplyHotUpdate");
+  const msgEl = $("updateStatusMsg");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "正在下载并校验更新…";
+  }
+  if (msgEl) {
+    msgEl.textContent = "正在通过 Cloudflare 边缘节点下载约 150 KB 增量包并进行语法完整性校验…";
+  }
+  try {
+    const tag = (state.updateInfo && state.updateInfo.latest_tag) || "";
+    const res = await api("POST", "/api/update/apply", { tag });
+    state.updateAppliedPendingRestart = true;
+    if (state.updateInfo) {
+      state.updateInfo.pending_restart = true;
+      state.updateInfo.installed_version = res.installed_version || state.updateInfo.latest_version;
+      state.updateInfo.has_update = false;
+    }
+    updateTopbarUpdatePill();
+    renderUpdateModal();
+    showToast(`✅ ${res.message || "增量更新完成，重启后生效"}`, 3600);
+  } catch (err) {
+    if (msgEl) msgEl.textContent = `增量更新失败：${err.message}（可点击左下角前往官网下载完整版）`;
+    showToast(`更新失败：${err.message}`, 4200);
+  } finally {
+    state.applyingUpdate = false;
+    if (btn && !state.updateAppliedPendingRestart) {
+      btn.disabled = false;
+      const sz = formatBytesShort(state.updateInfo && state.updateInfo.hot_update_size);
+      btn.textContent = `一键增量更新（${sz}）`;
+    }
+  }
+}
+
+async function relaunchApp() {
+  if (state.dirty) {
+    try { await saveCurrentFile(true); } catch {}
+  }
+  showToast("正在重启 Hachimitex 并加载新版本…", 3000);
+  try {
+    const res = await api("POST", "/api/update/relaunch", {});
+    if (res && res.relaunching) return;
+  } catch {}
+
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.windowControl) {
+    try {
+      window.webkit.messageHandlers.windowControl.postMessage("relaunch");
+      return;
+    } catch {}
+  }
+  showToast("请手动关闭并重新打开 Hachimitex，新版本即刻生效", 4500);
+}
+
 window.__hachimitexOpenSettings = () => openSettingsModal("editor");
 window.__hachimitexOpenHelp = () => openHelpModal();
+window.__hachimitexOpenUpdate = () => openUpdateModal();
 
 init().catch((err) => {
   console.error(err);

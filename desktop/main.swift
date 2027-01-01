@@ -67,6 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let appMenu = NSMenu()
         appItem.submenu = appMenu
         appMenu.addItem(withTitle: "关于 Hachimitex", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(triggerCheckUpdate), keyEquivalent: "")
+        updateItem.target = self
+        appMenu.addItem(updateItem)
         appMenu.addItem(NSMenuItem.separator())
         let prefsItem = NSMenuItem(title: "设置…", action: #selector(triggerSettings), keyEquivalent: ",")
         prefsItem.target = self
@@ -160,6 +163,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         )
     }
 
+    @objc private func triggerCheckUpdate() {
+        webView?.evaluateJavaScript(
+            "window.__hachimitexOpenUpdate && window.__hachimitexOpenUpdate();",
+            completionHandler: nil
+        )
+    }
+
     @objc private func triggerHelp() {
         webView?.evaluateJavaScript(
             "window.__hachimitexOpenHelp && window.__hachimitexOpenHelp();",
@@ -230,21 +240,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
+    private func parseSemver(_ raw: String) -> (Int, Int, Int) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: #"\d+\.\d+\.\d+"#, options: .regularExpression) else {
+            return (0, 0, 0)
+        }
+        let parts = trimmed[range].split(separator: ".").compactMap { Int($0) }
+        if parts.count == 3 { return (parts[0], parts[1], parts[2]) }
+        return (0, 0, 0)
+    }
+
+    private func isNewerSemver(_ a: (Int, Int, Int), than b: (Int, Int, Int)) -> Bool {
+        if a.0 != b.0 { return a.0 > b.0 }
+        if a.1 != b.1 { return a.1 > b.1 }
+        return a.2 > b.2
+    }
+
+    private func readBundledVersion(at root: URL) -> (Int, Int, Int) {
+        let vf = root.appendingPathComponent("engine/version.py")
+        if let text = try? String(contentsOf: vf, encoding: .utf8) {
+            return parseSemver(text)
+        }
+        if let plistVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+            return parseSemver(plistVer)
+        }
+        return (0, 0, 0)
+    }
+
     private func resolveAppRoot() -> URL {
-        // 1. Inside .app/Contents/Resources/app
-        if let resURL = Bundle.main.resourceURL {
-            let bundled = resURL.appendingPathComponent("app")
-            if FileManager.default.fileExists(atPath: bundled.appendingPathComponent("engine/server.py").path) {
-                return bundled
+        // Resolve base bundled or dev root first
+        let baseRoot: URL
+        if let envRoot = ProcessInfo.processInfo.environment["HACHIMITEX_APP_ROOT"] {
+            baseRoot = URL(fileURLWithPath: envRoot)
+        } else if let resURL = Bundle.main.resourceURL,
+                  FileManager.default.fileExists(atPath: resURL.appendingPathComponent("app/engine/server.py").path) {
+            baseRoot = resURL.appendingPathComponent("app")
+        } else {
+            let exeURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+            baseRoot = exeURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        }
+
+        // Prefer newer hot-update override in ~/.hachimitex/app_override if valid and strictly newer
+        let ovRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hachimitex/app_override")
+        let ovVerFile = ovRoot.appendingPathComponent("VERSION")
+        if FileManager.default.fileExists(atPath: ovVerFile.path),
+           FileManager.default.fileExists(atPath: ovRoot.appendingPathComponent("engine/server.py").path),
+           FileManager.default.fileExists(atPath: ovRoot.appendingPathComponent("ui/index.html").path),
+           let ovVerStr = try? String(contentsOf: ovVerFile, encoding: .utf8) {
+            if isNewerSemver(parseSemver(ovVerStr), than: readBundledVersion(at: baseRoot)) {
+                return ovRoot
             }
         }
-        // 2. Environment override
-        if let envRoot = ProcessInfo.processInfo.environment["HACHIMITEX_APP_ROOT"] {
-            return URL(fileURLWithPath: envRoot)
-        }
-        // 3. Development layout relative to executable
-        let exeURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-        return exeURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return baseRoot
     }
 
     private func resolvePdfRender(appRoot: URL) -> String {
@@ -384,6 +431,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             } else if action == "theme-light" {
                 win.appearance = NSAppearance(named: .aqua)
                 win.backgroundColor = NSColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
+            } else if action == "relaunch" {
+                let bundlePath = Bundle.main.bundlePath
+                if bundlePath.hasSuffix(".app") {
+                    let task = Process()
+                    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                    task.arguments = ["-n", bundlePath]
+                    try? task.run()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    NSApp.terminate(nil)
+                }
             }
         }
     }
