@@ -9,18 +9,30 @@ Write-Host "[1/3] Checking PyInstaller & PyMuPDF..." -ForegroundColor Cyan
 python -m pip install --upgrade pip pyinstaller pymupdf
 
 Write-Host "[2/3] Bundling Hachimitex.exe (portable windowed app)..." -ForegroundColor Cyan
-python -m PyInstaller `
-    --noconfirm `
-    --clean `
-    --windowed `
-    --name "Hachimitex" `
-    --icon "desktop\assets\AppIcon.ico" `
-    --add-data "ui;ui" `
-    --add-data "engine;engine" `
-    --collect-submodules "engine" `
-    --hidden-import "fitz" `
-    --collect-all "pymupdf" `
-    "desktop\win_app.py"
+$pyiArgs = @(
+    "-m", "PyInstaller",
+    "--noconfirm",
+    "--clean",
+    "--windowed",
+    "--name", "Hachimitex",
+    "--icon", "desktop\assets\AppIcon.ico",
+    "--add-data", "ui;ui",
+    "--add-data", "engine;engine",
+    "--collect-submodules", "engine",
+    "--hidden-import", "fitz",
+    "--collect-all", "pymupdf"
+)
+
+$tectonicExe = Join-Path $RootDir "desktop\bin\tectonic.exe"
+if (Test-Path $tectonicExe) {
+    Write-Host "  -> Bundling zero-setup Tectonic TeX engine ($tectonicExe)" -ForegroundColor Green
+    $pyiArgs += @("--add-binary", "desktop\bin\tectonic.exe;bin")
+} else {
+    Write-Host "  -> desktop\bin\tectonic.exe not found; building without bundled Tectonic" -ForegroundColor Yellow
+}
+
+$pyiArgs += "desktop\win_app.py"
+& python @pyiArgs
 
 Write-Host "[3/3] Done! Standalone Windows app created at:" -ForegroundColor Green
 Write-Host "  $RootDir\dist\Hachimitex\Hachimitex.exe"

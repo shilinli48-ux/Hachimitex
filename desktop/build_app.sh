@@ -53,8 +53,13 @@ else
     -framework WebKit
 fi
 
-echo "[3/4] Packaging engine, UI, icon, and PDFKit helper inside .app bundle..."
+echo "[3/4] Packaging engine, UI, icon, Tectonic, and PDFKit helper inside .app bundle..."
 cp "$BIN_DIR/pdfrender" "$APP_BUNDLE/Contents/Resources/bin/pdfrender"
+if [ -f "$BIN_DIR/tectonic" ]; then
+  cp "$BIN_DIR/tectonic" "$APP_BUNDLE/Contents/Resources/bin/tectonic"
+  chmod +x "$APP_BUNDLE/Contents/Resources/bin/tectonic"
+  echo "  -> Bundled zero-setup Tectonic engine"
+fi
 if [ -f "$DESKTOP_DIR/assets/AppIcon.icns" ]; then
   cp "$DESKTOP_DIR/assets/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
@@ -74,9 +79,9 @@ cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
   <key>CFBundleIdentifier</key>
   <string>ai.hachimitex.app</string>
   <key>CFBundleVersion</key>
-  <string>0.3.1</string>
+  <string>0.3.2</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3.1</string>
+  <string>0.3.2</string>
   <key>CFBundleExecutable</key>
   <string>Hachimitex</string>
   <key>CFBundleIconFile</key>

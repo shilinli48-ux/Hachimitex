@@ -278,6 +278,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         var env = ProcessInfo.processInfo.environment
         env["PYTHONPATH"] = appRoot.path
         env["PYTHONUNBUFFERED"] = "1"
+        if let resURL = Bundle.main.resourceURL {
+            let bundledBin = resURL.appendingPathComponent("bin").path
+            if FileManager.default.fileExists(atPath: bundledBin) {
+                env["HACHIMITEX_BUNDLED_BIN_DIR"] = bundledBin
+            }
+        }
         let texPath = "/Library/TeX/texbin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = texPath + ":" + (env["PATH"] ?? "")
         proc.environment = env

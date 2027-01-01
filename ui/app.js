@@ -102,8 +102,10 @@ async function init() {
   bindEvents();
   const status = await api("GET", "/api/status");
   state.settings = status.settings;
+  state.engines = status.engines || {};
+  state.hasPdfRender = Boolean(status.pdfrender);
   state.templates = status.templates || [];
-  renderEnvBadges(status.engines || {}, status.pdfrender);
+  renderEnvBadges(state.engines, state.hasPdfRender);
   applySettingsToUI(state.settings);
   populateTemplateDropdown();
 
@@ -116,13 +118,40 @@ async function init() {
 }
 
 function renderEnvBadges(engines, hasPdfRender) {
-  const keys = ["xelatex", "pdflatex", "lualatex", "bibtex", "biber", "synctex", "git", "tectonic"];
-  const pdfLabel = IS_MAC ? "PDFKit" : "PDF渲染";
-  const html = keys
-    .map((k) => `<span class="env-badge ${engines[k] ? "" : "off"}">${k}</span>`)
-    .concat(`<span class="env-badge ${hasPdfRender ? "" : "off"}">${pdfLabel}</span>`)
+  const hasFullTex = Boolean(engines.xelatex || engines.pdflatex || engines.lualatex);
+  const hasTectonic = Boolean(engines.tectonic);
+  const isBundledTec = Boolean(engines.tectonic_bundled);
+  const hasSyncTex = Boolean(engines.synctex || engines.synctex_builtin);
+
+  const items = [
+    { label: "XeLaTeX", on: Boolean(engines.xelatex) },
+    { label: "pdfLaTeX", on: Boolean(engines.pdflatex) },
+    { label: "LuaLaTeX", on: Boolean(engines.lualatex) },
+    { label: isBundledTec ? "Tectonic(内置)" : "Tectonic", on: hasTectonic },
+    { label: "BibTeX", on: Boolean(engines.bibtex || hasTectonic) },
+    { label: "SyncTeX", on: hasSyncTex },
+    { label: "Git", on: Boolean(engines.git) },
+    { label: IS_MAC ? "PDFKit" : "PyMuPDF", on: Boolean(hasPdfRender) },
+  ];
+  $("envBadges").innerHTML = items
+    .map((it) => `<span class="env-badge ${it.on ? "" : "off"}">${escapeHtml(it.label)}</span>`)
     .join("");
-  $("envBadges").innerHTML = html;
+
+  const notice = $("envTexNotice");
+  if (notice) {
+    if (!hasFullTex && !hasTectonic) {
+      notice.className = "env-tex-notice warn";
+      notice.textContent = "未检测到 TeX 编译器，请点击下方按钮查看 1 分钟安装引导。";
+      const envSec = document.querySelector('.sidebar-section[data-section="env"]');
+      if (envSec) envSec.classList.remove("collapsed");
+    } else if (!hasFullTex && hasTectonic) {
+      notice.className = "env-tex-notice ok";
+      notice.textContent = "已就绪：使用内置 Tectonic 开箱编译（首次编译需联网缓存宏包）。";
+    } else {
+      notice.className = "env-tex-notice hidden";
+      notice.textContent = "";
+    }
+  }
 }
 
 function populateProviderFields(providerId) {
@@ -1677,9 +1706,14 @@ function renderBuildResults(res) {
   const parts = [];
   if (src) {
     const statusWord = src.success ? "编译完成" : src.has_pdf ? "有警告" : "编译失败";
-    parts.push(
-      `${statusWord} · ${src.engine} (${src.passes}趟${src.bib_ran ? "+Bib" : ""} · ${(src.elapsed_ms / 1000).toFixed(2)}s)`
-    );
+    const engineTag = src.engine === "tectonic" ? "Tectonic (内置)" : src.engine;
+    if (src.error && !src.has_pdf) {
+      parts.push(`${statusWord} · ${src.error}`);
+    } else {
+      parts.push(
+        `${statusWord} · ${engineTag} (${src.passes || 1}趟${src.bib_ran ? "+Bib" : ""} · ${((src.elapsed_ms || 0) / 1000).toFixed(2)}s)`
+      );
+    }
     if (src.injected_packages && src.injected_packages.length > 0) {
       parts.push(`自动补全: ${src.injected_packages.join(", ")}`);
     }
@@ -1687,7 +1721,15 @@ function renderBuildResults(res) {
       parts.push(adaptShortcuts("⌘J 跳 PDF · 双击 PDF 回源码 · ⌥+点击译段落"));
     }
   }
-  $("buildRibbon").innerHTML = `<span>${escapeHtml(parts.join("   |   "))}</span>`;
+  const needTexGuideBtn = Boolean(src && (src.missing_tex || (!ok && src.engine === "tectonic")));
+  $("buildRibbon").innerHTML =
+    `<span>${escapeHtml(parts.join("   |   "))}</span>` +
+    (needTexGuideBtn
+      ? `<button id="btnRibbonTexGuide" type="button" class="btn btn-xs btn-tinted" style="margin-left:10px;">TeX 引擎安装引导 →</button>`
+      : "");
+  if ($("btnRibbonTexGuide")) {
+    $("btnRibbonTexGuide").addEventListener("click", () => openHelpModal("tex"));
+  }
 
   // 2. TeX Log Panel
   renderTexLogPanel(src);
@@ -3976,6 +4018,15 @@ function bindEvents() {
       openHelpModal("api");
     });
   }
+  if ($("btnSettingsOpenTexGuide")) {
+    $("btnSettingsOpenTexGuide").addEventListener("click", () => {
+      closeModal("modalSettings");
+      openHelpModal("tex");
+    });
+  }
+  if ($("btnOpenTexGuideFromEnv")) {
+    $("btnOpenTexGuideFromEnv").addEventListener("click", () => openHelpModal("tex"));
+  }
   if ($("btnOpenApiGuideFromModal")) {
     $("btnOpenApiGuideFromModal").addEventListener("click", () => {
       closeModal("modalApi");
@@ -4078,6 +4129,7 @@ function executeCommandById(cmdId) {
     case "export_zip": return $("btnExportZip").click();
     case "settings": return openSettingsModal();
     case "api_guide": return openHelpModal("api");
+    case "tex_guide": return openHelpModal("tex");
     case "help": return openHelpModal();
     default:
       showToast("请直接在对应区域使用该快捷键");
@@ -4105,7 +4157,7 @@ function renderSettingsCommands() {
   const container = $("settingsCommandList");
   const ref = window.HACHIMITEX_REF;
   if (!container || !ref) return;
-  const runnable = new Set(["compile", "save", "undo", "redo", "find", "replace", "jump_pdf", "translate", "bib", "sidebar", "export_zip", "api_guide", "help"]);
+  const runnable = new Set(["compile", "save", "undo", "redo", "find", "replace", "jump_pdf", "translate", "bib", "sidebar", "export_zip", "api_guide", "tex_guide", "help"]);
   container.innerHTML = ref.COMMANDS.map(
     (c) => `
     <div class="ref-cmd-row">
@@ -4328,6 +4380,100 @@ function renderHelpTab(tabName) {
     body.querySelectorAll(".btn-api-quick-setup").forEach((btn) => {
       btn.addEventListener("click", () => openApiModalForProvider(btn.dataset.provider));
     });
+    body.querySelectorAll(".api-copy-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const txt = btn.dataset.copy || "";
+        try {
+          await navigator.clipboard.writeText(txt);
+          const old = btn.textContent;
+          btn.textContent = "已复制";
+          setTimeout(() => (btn.textContent = old), 1500);
+          showToast(`已复制：${txt}`, 1800);
+        } catch {
+          showToast(`请手动复制：${txt}`, 2600);
+        }
+      });
+    });
+    return;
+  }
+
+  if (tabName === "tex") {
+    const texGuide = ref.TEX_GUIDE;
+    if (!texGuide) {
+      body.innerHTML = `<div class="muted-hint">暂无 TeX 引擎指南。</div>`;
+      return;
+    }
+    const eng = state.engines || {};
+    const hasFull = Boolean(eng.xelatex || eng.pdflatex || eng.lualatex);
+    const hasTec = Boolean(eng.tectonic);
+    const statusText = hasFull
+      ? `✅ 本机已安装完整 TeX 引擎（${["xelatex", "pdflatex", "lualatex"].filter((k) => eng[k]).join(" / ")}）${hasTec ? "，且同时具备内置 Tectonic" : ""}，可直接离线编译各类论文。`
+      : hasTec
+        ? "✅ 已就绪（免安装开箱模式）：当前使用内置 Tectonic 编译引擎，无需装 MiKTeX / MacTeX 即可编译 PDF；首次编译某模板需联网按需缓存宏包。"
+        : "⚠️ 当前未检测到 TeX 编译器，请按下方系统选择 MiKTeX（Windows）或 MacTeX（macOS），或下载官方带内置 Tectonic 的正式版安装包。";
+
+    const opts = texGuide.options.filter((o) => {
+      if (!kw) return true;
+      return `${o.name} ${o.badge} ${o.os} ${o.size} ${o.tip} ${o.steps.join(" ")} ${o.cliCommand || ""}`.toLowerCase().includes(kw);
+    });
+
+    let html = `
+      <div class="api-guide-banner">
+        <h4>当前本机引擎检测状态</h4>
+        <p>${escapeHtml(statusText)}</p>
+      </div>`;
+    if (!kw) {
+      html += `
+        <div class="ref-card" style="margin-bottom:12px;">
+          <div class="ref-card-title">${escapeHtml(texGuide.introTitle)}</div>
+          <div class="ref-card-desc">${escapeHtml(texGuide.introDesc)}</div>
+        </div>`;
+    }
+    html += `<div class="ref-group-title">各平台 TeX 引擎方案（推荐按需选择）</div><div class="api-guide-list">` +
+      opts
+        .map((o) => {
+          const badgeCls =
+            o.badgeTone === "ok"
+              ? "badge badge-ok"
+              : o.badgeTone === "accent"
+                ? "api-badge-accent"
+                : "badge badge-muted";
+          const urlsHtml = (o.urls || [])
+            .map(
+              (u) => `
+              <span class="api-url-pill">
+                <a class="api-url-link" href="${escapeHtml(u.url)}" target="_blank" rel="noopener">${escapeHtml(u.label)} ↗</a>
+                <span class="api-url-raw">${escapeHtml(u.url.replace(/^https?:\/\//, ""))}</span>
+                <button type="button" class="api-copy-btn" data-copy="${escapeHtml(u.url)}">复制</button>
+              </span>`
+            )
+            .join("");
+          const cliHtml = o.cliCommand
+            ? `<div class="api-cli-row"><code>${escapeHtml(o.cliCommand)}</code><button type="button" class="api-copy-btn" data-copy="${escapeHtml(o.cliCommand)}">复制安装命令</button></div>`
+            : "";
+          const stepsHtml = o.steps.map((st) => `<li>${escapeHtml(adaptShortcuts(st))}</li>`).join("");
+          return `
+            <div class="api-guide-card">
+              <div class="api-guide-head">
+                <div class="api-guide-title-row">
+                  <span class="api-guide-title">${escapeHtml(o.name)}</span>
+                  <span class="${badgeCls}">${escapeHtml(o.badge)}</span>
+                </div>
+              </div>
+              <div class="api-guide-meta">
+                <div><strong>适用系统：</strong>${escapeHtml(o.os)}</div>
+                <div><strong>体积说明：</strong>${escapeHtml(o.size)}</div>
+              </div>
+              <div class="api-url-list">${urlsHtml}</div>
+              ${cliHtml}
+              <ol class="api-guide-steps">${stepsHtml}</ol>
+              <div class="ref-card-tip">建议：${escapeHtml(o.tip)}</div>
+            </div>`;
+        })
+        .join("") +
+      `</div>`;
+
+    body.innerHTML = html || `<div class="muted-hint">未找到匹配的 TeX 引擎说明。</div>`;
     body.querySelectorAll(".api-copy-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const txt = btn.dataset.copy || "";

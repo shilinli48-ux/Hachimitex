@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.0)"
+        description: "Release tag (e.g. v0.3.2)"
         required: true
-        default: "v0.3.0"
+        default: "v0.3.2"
 
 permissions:
   contents: write
@@ -27,12 +27,24 @@ jobs:
           python3 -m compileall -q engine desktop
           /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); print("JS_OK");'
 
+      - name: Download & combine Universal Tectonic engine (arm64 + x86_64)
+        run: |
+          mkdir -p desktop/bin /tmp/tec_arm64 /tmp/tec_x64
+          curl -fSL "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-aarch64-apple-darwin.tar.gz" -o /tmp/tec_arm64.tar.gz
+          curl -fSL "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-apple-darwin.tar.gz" -o /tmp/tec_x64.tar.gz
+          tar -xzf /tmp/tec_arm64.tar.gz -C /tmp/tec_arm64
+          tar -xzf /tmp/tec_x64.tar.gz -C /tmp/tec_x64
+          lipo -create /tmp/tec_arm64/tectonic /tmp/tec_x64/tectonic -output desktop/bin/tectonic
+          chmod +x desktop/bin/tectonic
+          file desktop/bin/tectonic
+          desktop/bin/tectonic --version
+
       - name: Build Universal Hachimitex.app (arm64 + x86_64)
         run: |
           chmod +x desktop/build_app.sh launch.sh
           HACHIMITEX_UNIVERSAL=1 ./desktop/build_app.sh
           plutil -lint dist/Hachimitex.app/Contents/Info.plist
-          file dist/Hachimitex.app/Contents/MacOS/Hachimitex dist/Hachimitex.app/Contents/Resources/bin/pdfrender
+          file dist/Hachimitex.app/Contents/MacOS/Hachimitex dist/Hachimitex.app/Contents/Resources/bin/pdfrender dist/Hachimitex.app/Contents/Resources/bin/tectonic
 
       - name: Package macOS .dmg and .zip
         run: |
@@ -68,10 +80,22 @@ jobs:
       - name: Verify Python syntax
         run: python -m compileall -q engine desktop
 
+      - name: Download bundled Tectonic engine for Windows x64
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path desktop\bin | Out-Null
+          $tecZip = "$env:TEMP\tectonic-win.zip"
+          Invoke-WebRequest -Uri "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-pc-windows-msvc.zip" -OutFile $tecZip
+          Expand-Archive -Path $tecZip -DestinationPath desktop\bin -Force
+          .\desktop\bin\tectonic.exe --version
+
       - name: Build Windows portable Hachimitex.exe
         shell: pwsh
         run: |
           .\desktop\build_win.ps1
+          if (-not (Test-Path dist\Hachimitex\_internal\bin\tectonic.exe)) {
+            throw "Expected bundled tectonic.exe inside dist\Hachimitex\_internal\bin\"
+          }
           New-Item -ItemType Directory -Force -Path release_assets | Out-Null
           Copy-Item README.md dist\Hachimitex\README.md -Force
           Compress-Archive -Path dist\Hachimitex\* -DestinationPath release_assets\Hachimitex-Windows-x64.zip -Force
@@ -109,14 +133,14 @@ jobs:
 
           本地优先、Apple 极简设计的 AI 原生 LaTeX 论文编译工作台。
 
-          ### 下载说明
-          - **macOS (Apple Silicon / Intel 通用版)**：下载 `Hachimitex-macOS.dmg`（或 `Hachimitex-macOS.zip`），拖入「应用程序」即可运行。
+          ### 下载说明（开箱即用，无需先装 TeX！）
+          - **macOS (Apple Silicon / Intel 通用版)**：下载 `Hachimitex-macOS.dmg`（或 `Hachimitex-macOS.zip`），拖入「应用程序」即可运行。已内置 **Universal Tectonic** 引擎与原生 PDFKit 高清渲染，首次编译自动联网按需缓存宏包；若本机已装 MacTeX / TeX Live 则自动优先使用完整版。
             > 首次打开如遇 macOS 未签名拦截，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行 `xattr -cr /Applications/Hachimitex.app`。
-          - **Windows (64位绿色便携版)**：下载 `Hachimitex-Windows-x64.zip`，解压到任意目录后双击 `Hachimitex.exe` 即可启动（已内置 PyMuPDF 高清分页渲染，无需额外配置）。
+          - **Windows (64位绿色便携版)**：下载 `Hachimitex-Windows-x64.zip`，解压到任意目录后双击 `Hachimitex.exe` 即可直接编译出 PDF（已内置 **Tectonic** 编译引擎 + **PyMuPDF** 高清分页渲染 + **纯 Python SyncTeX** 双向跳转，彻底免安装配置；如需完全离线编译复杂中文/学位模板，也支持自动识别本机 MiKTeX / TeX Live）。
 
           ### 核心特性
-          - 本地多引擎编译（XeLaTeX / pdfLaTeX / LuaLaTeX / BibTeX / Biber）+ 自动补全缺失宏包 + 实时 AST 诊断
-          - 高清分页 PDF 预览 + 源码 ↔ PDF SyncTeX 双向跳转
+          - **开箱免装 TeX 编译**：内置轻量级 Tectonic 引擎（按需自动缓存宏包），同时无缝兼容本机 XeLaTeX / pdfLaTeX / LuaLaTeX / BibTeX / Biber + 自动补全缺失宏包 + 实时 AST 诊断 + 内置 TeX 引擎安装引导
+          - 高清分页 PDF 预览 + 源码 ↔ PDF SyncTeX 双向跳转（无外置 synctex CLI 时自动启用内置纯 Python SyncTeX 解析器）
           - 语法高亮 + 上下文智能补全（`\cite` / `\ref` / `\begin` / 插图 / 宏命令）
           - `⌥+点击` / `⌥T` 单段 AST 保护翻译（绝不破坏公式与引用）+ 内置小白 API 配置教程（DeepSeek / Gemini / 硅基流动 / Ollama）+ `⌘K` 多源学术文献检索自动加 BibTeX
           - `⌘V` 剪贴板截图直接保存插图 + `⌘F` 查找替换 + 精准去宏字数统计 + 交互式符号/语法/宏包速查手册

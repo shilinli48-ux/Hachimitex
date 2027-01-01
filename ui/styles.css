@@ -2067,6 +2067,21 @@ body.alt-held .code-editor { cursor: alias; }
   font-size: 12px;
   color: var(--text);
 }
+.env-tex-notice {
+  margin-top: 7px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.env-tex-notice.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.env-tex-notice.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
 
 /* ---------- Floating Apple Toast ---------- */
 .toast {

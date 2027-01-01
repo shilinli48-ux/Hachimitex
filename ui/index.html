@@ -66,6 +66,7 @@
         <option value="xelatex">XeLaTeX</option>
         <option value="pdflatex">pdfLaTeX</option>
         <option value="lualatex">LuaLaTeX</option>
+        <option value="tectonic">Tectonic（内置）</option>
       </select>
     </div>
 
@@ -182,6 +183,8 @@
         </div>
         <div class="section-body">
           <div id="envBadges" class="env-badges"></div>
+          <div id="envTexNotice" class="env-tex-notice hidden"></div>
+          <button id="btnOpenTexGuideFromEnv" type="button" class="btn btn-xs btn-subtle btn-full" style="margin-top:7px;">TeX 引擎状态与安装引导</button>
         </div>
       </section>
     </aside>
@@ -944,6 +947,7 @@
                 <option value="xelatex">XeLaTeX</option>
                 <option value="pdflatex">pdfLaTeX</option>
                 <option value="lualatex">LuaLaTeX</option>
+                <option value="tectonic">Tectonic（内置开箱）</option>
               </select>
             </div>
             <div class="setting-row">
@@ -991,6 +995,7 @@
           <div class="btn-row" style="margin-top:12px;">
             <button id="btnSettingsOpenApi" type="button" class="btn btn-tinted">配置大模型 API（BYOK）</button>
             <button id="btnSettingsOpenApiGuide" type="button" class="btn btn-subtle">API 小白配置教程</button>
+            <button id="btnSettingsOpenTexGuide" type="button" class="btn btn-subtle">TeX 引擎安装引导</button>
             <button id="btnSettingsOpenGit" type="button" class="btn btn-subtle">管理 GitHub 账号与云端库</button>
           </div>
         </div>
@@ -1016,6 +1021,7 @@
           <div class="segmented" id="helpTabs">
             <button class="seg-btn active" data-helptab="guide">上手与指令</button>
             <button class="seg-btn" data-helptab="api">API 教程</button>
+            <button class="seg-btn" data-helptab="tex">TeX 引擎</button>
             <button class="seg-btn" data-helptab="symbols">数学符号</button>
             <button class="seg-btn" data-helptab="syntax">语法模板</button>
             <button class="seg-btn" data-helptab="packages">常用宏包</button>

@@ -335,7 +335,7 @@
       </div>
 
       <div class="dl-meta">
-        <span id="sizeMeta">macOS 13+ (Apple Silicon) · Windows 10/11 (64位解压即用)</span>
+        <span id="sizeMeta">macOS 13+ (Apple Silicon / Intel 通用) · Windows 10/11 (64位解压即编译 · 已内置 Tectonic)</span>
         <a id="linkMacZip" href="https://github.com/shilinli48-ux/Hachimitex/releases/latest/download/Hachimitex-macOS.zip">macOS 绿色 .zip</a>
         <a href="https://github.com/shilinli48-ux/Hachimitex/releases" target="_blank" rel="noopener">查看全部发布说明 →</a>
       </div>
@@ -433,29 +433,31 @@ the incremental cost obeys <span class="c-ref">\eqref{eq:latency}</span>:
 
     <section class="section" id="install">
       <div class="section-head">
-        <h2>快速安装与运行</h2>
-        <p>本地编译需要本机已安装任意一套 TeX 发行版（MacTeX / TeX Live / MiKTeX）。</p>
+        <h2>开箱即编译 · 无需先装 TeX</h2>
+        <p>安装包已内置轻量 Tectonic 引擎与高清分页渲染，解压/打开即可编译 PDF；若电脑已装 MiKTeX / MacTeX / TeX Live 会自动优先使用完整版。</p>
       </div>
       <div class="guide-box">
         <div class="tabs" id="installTabs">
-          <button class="tab-btn active" data-os="mac">macOS 安装</button>
+          <button class="tab-btn active" data-os="mac">macOS 通用版</button>
           <button class="tab-btn" data-os="win">Windows 绿色版</button>
         </div>
 
         <ol class="guide-list" id="guideMac">
-          <li><strong>下载并拖入应用程序</strong>：打开 <code>Hachimitex-macOS.dmg</code>，将 <code>Hachimitex.app</code> 拖进 <code>Applications</code> 文件夹。</li>
+          <li><strong>下载并拖入应用程序</strong>：打开 <code>Hachimitex-macOS.dmg</code>（Apple Silicon &amp; Intel 通用），将 <code>Hachimitex.app</code> 拖进 <code>Applications</code> 文件夹。</li>
           <li><strong>首次打开未签名放行</strong>：由于开源版本未购买 Apple 付费签名证书，首次双击若提示「无法验证开发者」，请前往「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行一次：
             <div><span class="cmd-line"><code>xattr -cr /Applications/Hachimitex.app</code><button class="copy-mini" data-copy="xattr -cr /Applications/Hachimitex.app">复制</button></span></div>
           </li>
-          <li><strong>TeX 编译器准备</strong>：如尚未安装 TeX，推荐使用 Homebrew 一行安装 MacTeX（含 XeLaTeX / SyncTeX / BibTeX）：
+          <li><strong>免装 TeX 直接编译（可选装 MacTeX 离线完整版）</strong>：软件已内置 Tectonic，首次按 <code>⌘B</code> 会自动联网按需缓存宏包；如需完全离线或复杂学位论文模板，推荐安装完整版 MacTeX：
             <div><span class="cmd-line"><code>brew install --cask mactex-no-gui</code><button class="copy-mini" data-copy="brew install --cask mactex-no-gui">复制</button></span></div>
           </li>
         </ol>
 
         <ol class="guide-list hidden" id="guideWin">
-          <li><strong>解压即用（无需安装）</strong>：下载 <code>Hachimitex-Windows-x64.zip</code>，右键「全部解压缩」到任意不含中文特殊符号的目录，双击里面的 <code>Hachimitex.exe</code> 即可启动。</li>
-          <li><strong>已内置高清分页引擎</strong>：Windows 绿色版已打包 PyMuPDF，开箱即可享受高清分页预览与 SyncTeX 双向跳转，无需额外安装 Poppler 或 Ghostscript。</li>
-          <li><strong>TeX 编译器准备</strong>：如尚未安装 TeX，推荐安装轻量按需下载宏包的 <a href="https://miktex.org/download" target="_blank" rel="noopener">MiKTeX</a> 或完整版 <a href="https://tug.org/texlive/acquire-netinstall.html" target="_blank" rel="noopener">TeX Live</a>，Hachimitex 会自动识别路径。</li>
+          <li><strong>解压即编译（彻底免安装）</strong>：下载 <code>Hachimitex-Windows-x64.zip</code>，右键「全部解压缩」到任意不含中文特殊符号的目录，双击 <code>Hachimitex.exe</code> 即可启动并直接编译出 PDF。</li>
+          <li><strong>全链路开箱内置</strong>：已同时打包 <strong>Tectonic</strong> 编译引擎（首次编译自动按需联网缓存宏包）、<strong>PyMuPDF</strong> 高清分页预览与<strong>纯 Python SyncTeX</strong> 双向跳转，无需额外部署 Python、Poppler 或 Ghostscript。</li>
+          <li><strong>可选安装完整版 TeX（复杂中文/离线推荐）</strong>：如需长期断网或使用冷门高校学位模板，推荐装轻量的 <a href="https://miktex.org/download" target="_blank" rel="noopener">MiKTeX</a>（PowerShell 一行安装），重启 Hachimitex 后自动优先识别：
+            <div><span class="cmd-line"><code>winget install MiKTeX.MiKTeX</code><button class="copy-mini" data-copy="winget install MiKTeX.MiKTeX">复制</button></span></div>
+          </li>
         </ol>
       </div>
     </section>

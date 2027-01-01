@@ -8,12 +8,12 @@
 
 - **官网下载页**：https://hachimitex.pages.dev
 - **GitHub Releases**：https://github.com/shilinli48-ux/Hachimitex/releases/latest
-  - **macOS**：`Hachimitex-macOS.dmg` / `Hachimitex-macOS.zip`
-  - **Windows（64 位绿色版）**：`Hachimitex-Windows-x64.zip`（解压后双击 `Hachimitex.exe`）
+  - **macOS（Apple Silicon / Intel 通用版）**：`Hachimitex-macOS.dmg` / `Hachimitex-macOS.zip`（已内置 Tectonic，开箱即编译）
+  - **Windows（64 位绿色版）**：`Hachimitex-Windows-x64.zip`（解压后双击 `Hachimitex.exe`，已内置 Tectonic + PyMuPDF + 纯 Python SyncTeX，无需先装 TeX）
 
 ## 核心亮点
 
-- **真模板本地编译**：原生驱动本机 `XeLaTeX` / `pdfLaTeX` / `LuaLaTeX` / `BibTeX` / `Biber`，完整兼容 IEEEtran、acmart、ctexart 与高校学位论文模板。
+- **开箱免装 TeX 编译 + 真模板兼容**：正式安装包已内置轻量级 **Tectonic** 引擎（首次编译按需自动缓存宏包，零配置出 PDF），同时自动优先识别本机 `XeLaTeX` / `pdfLaTeX` / `LuaLaTeX` / `BibTeX` / `Biber`（MiKTeX / MacTeX / TeX Live），完整兼容 IEEEtran、acmart、ctexart 与高校学位论文模板。
 - **实时语法高亮 & 智能补全**：输入 `\`、`\cite{`、`\ref{`、`\begin{`、`\includegraphics{` 自动弹出上下文补全；支持 `⌘F` 查找替换、去宏精准字数统计与 `⌘Z`/`⇧⌘Z` 独立撤销重做栈。
 - **高清分页预览 & SyncTeX 双向跳转**：源码 `⌘J` / `⌘+点击` / 双击行号直达 PDF 高亮位置；PDF 双击 / `⌘+点击` 精准回源码行。
 - **按需单段翻译（保护公式与引用）**：按住 `⌥+点击`（Windows 为 `Alt+点击`）编辑器或 PDF 任意段落，通过 AST 占位符隔离数学公式与引用，支持 DeepSeek / Gemini / OpenAI / Claude / Ollama 本地模型（BYOK，密钥加密存于 macOS 钥匙串 / Windows DPAPI）。

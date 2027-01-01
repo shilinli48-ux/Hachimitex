@@ -12,6 +12,7 @@ Handles:
 from __future__ import annotations
 
 import difflib
+import gzip
 import json
 import os
 import re
@@ -394,6 +395,243 @@ def _resolve_input_to_project_rel(
     return None, True
 
 
+def _find_synctex_file(build_dir: Path, pdf_path: Path) -> Optional[Path]:
+    for cand in (
+        build_dir / f"{pdf_path.stem}.synctex.gz",
+        build_dir / f"{pdf_path.stem}.synctex",
+    ):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _parse_synctex_python(synctex_path: Path) -> Optional[Dict[str, object]]:
+    """Pure-Python `.synctex.gz` / `.synctex` parser (zero external binary needed).
+
+    Enables full bidirectional SyncTeX forward & inverse jump when running with
+    bundled Tectonic on Windows/macOS machines without TeX Live / MiKTeX CLI tools.
+    """
+    try:
+        if synctex_path.suffix == ".gz":
+            raw_text = gzip.open(synctex_path, "rt", encoding="utf-8", errors="replace").read()
+        else:
+            raw_text = synctex_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    inputs: Dict[int, str] = {}
+    unit = 1.0
+    mag = 1000.0
+    x_off = 0.0
+    y_off = 0.0
+    cur_page = 0
+    hbox_stack: List[Tuple[int, int, float, float, float, float]] = []
+    # Each entry: (page, tag, line, h, v, W, H, x, y, is_leaf)
+    nodes: List[Tuple[int, int, int, float, float, float, float, float, float, bool]] = []
+    scale = 1.0 / 65781.76
+
+    for ln in raw_text.splitlines():
+        if not ln:
+            continue
+        ch = ln[0]
+        if cur_page == 0:
+            if ln.startswith("Input:"):
+                parts = ln.split(":", 2)
+                if len(parts) == 3 and parts[1].isdigit():
+                    inputs[int(parts[1])] = parts[2].strip()
+                continue
+            if ln.startswith("Unit:"):
+                try:
+                    unit = float(ln.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+                continue
+            if ln.startswith("Magnification:"):
+                try:
+                    mag = float(ln.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+                continue
+            if ln.startswith("X Offset:"):
+                try:
+                    x_off = float(ln.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+                continue
+            if ln.startswith("Y Offset:"):
+                try:
+                    y_off = float(ln.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+                continue
+            if ch == "{":
+                scale = (unit * (mag / 1000.0)) / 65781.76
+                try:
+                    cur_page = int(ln[1:].strip())
+                except ValueError:
+                    cur_page = 1
+                hbox_stack.clear()
+            continue
+
+        if ch == "{":
+            try:
+                cur_page = int(ln[1:].strip())
+            except ValueError:
+                pass
+            hbox_stack.clear()
+            continue
+        if ch == "}":
+            cur_page = 0
+            hbox_stack.clear()
+            continue
+        if ch == ")":
+            if hbox_stack:
+                hbox_stack.pop()
+            continue
+        if ch in ("(", "h", "v", "x", "g", "k", "$"):
+            # Parse tag,line[,col]:h,v[:W,H,D]
+            body = ln[1:]
+            colon_parts = body.split(":")
+            if len(colon_parts) < 2:
+                continue
+            tl = colon_parts[0].split(",")
+            hv = colon_parts[1].split(",")
+            if len(tl) < 2 or len(hv) < 2:
+                continue
+            try:
+                tag = int(tl[0])
+                line_num = int(tl[1])
+                h_pt = (float(hv[0]) + x_off) * scale
+                v_pt = (float(hv[1]) + y_off) * scale
+            except ValueError:
+                continue
+
+            if ch == "(":
+                w_pt = h_box = 0.0
+                if len(colon_parts) >= 3:
+                    whd = colon_parts[2].split(",")
+                    try:
+                        w_pt = float(whd[0]) * scale if len(whd) > 0 else 0.0
+                        h_box = float(whd[1]) * scale if len(whd) > 1 else 0.0
+                    except ValueError:
+                        pass
+                hbox_stack.append((tag, line_num, h_pt, v_pt, w_pt, h_box))
+                nodes.append((cur_page, tag, line_num, h_pt, v_pt, w_pt, h_box, h_pt, v_pt, False))
+            elif ch in ("h", "v"):
+                w_pt = h_box = 0.0
+                if len(colon_parts) >= 3:
+                    whd = colon_parts[2].split(",")
+                    try:
+                        w_pt = float(whd[0]) * scale if len(whd) > 0 else 0.0
+                        h_box = float(whd[1]) * scale if len(whd) > 1 else 0.0
+                    except ValueError:
+                        pass
+                if hbox_stack:
+                    _, _, bh, bv, bw, bH = hbox_stack[-1]
+                    nodes.append((cur_page, tag, line_num, bh, bv, bw, bH, h_pt, v_pt, True))
+                else:
+                    nodes.append((cur_page, tag, line_num, h_pt, v_pt, w_pt, h_box, h_pt, v_pt, True))
+            else:
+                if hbox_stack:
+                    _, _, bh, bv, bw, bH = hbox_stack[-1]
+                    nodes.append((cur_page, tag, line_num, bh, bv, bw, bH, h_pt, v_pt, True))
+                else:
+                    nodes.append((cur_page, tag, line_num, h_pt, v_pt, 0.0, 0.0, h_pt, v_pt, True))
+
+    return {"inputs": inputs, "nodes": nodes}
+
+
+def _match_input_tags(
+    inputs: Dict[int, str],
+    clean_rel: str,
+    build_dir: Path,
+    project_dir: Optional[Path],
+) -> List[int]:
+    matched: List[int] = []
+    target_norm = clean_rel.replace("\\", "/").lstrip("./").lower()
+    for tag, raw in inputs.items():
+        rel, is_ext = _resolve_input_to_project_rel(raw, build_dir, project_dir)
+        if not is_ext and rel and rel.replace("\\", "/").lstrip("./").lower() == target_norm:
+            matched.append(tag)
+            continue
+        raw_norm = raw.replace("\\", "/").lower()
+        if raw_norm.endswith("/" + target_norm) or raw_norm == target_norm:
+            matched.append(tag)
+    return matched
+
+
+def _python_forward_query(
+    parsed: Dict[str, object],
+    tags: List[int],
+    target_line: int,
+) -> List[Dict[str, float]]:
+    tag_set = set(tags)
+    nodes = parsed["nodes"]
+    assert isinstance(nodes, list)
+    leaf_hits: List[Dict[str, float]] = []
+    box_hits: List[Dict[str, float]] = []
+    for page, tag, ln, h, v, w, hb, x, y, is_leaf in nodes:
+        if tag in tag_set and ln == target_line:
+            rec = {"page": float(page), "h": h, "v": v, "W": w, "H": hb, "x": x, "y": y}
+            if is_leaf:
+                leaf_hits.append(rec)
+            else:
+                box_hits.append(rec)
+    return leaf_hits or box_hits
+
+
+def _python_inverse_query(
+    parsed: Dict[str, object],
+    page: int,
+    x: float,
+    y: float,
+    build_dir: Path,
+    project_dir: Optional[Path],
+) -> Optional[Dict[str, object]]:
+    inputs = parsed["inputs"]
+    nodes = parsed["nodes"]
+    assert isinstance(inputs, dict) and isinstance(nodes, list)
+
+    # Pre-resolve project tags so clicks prefer real project source files over style/class internals
+    proj_tags: Dict[int, str] = {}
+    for tag, raw in inputs.items():
+        rel, is_ext = _resolve_input_to_project_rel(raw, build_dir, project_dir)
+        if not is_ext and rel:
+            proj_tags[tag] = raw
+
+    best_score = float("inf")
+    best_hit: Optional[Tuple[int, int]] = None
+
+    for allow_external in (False, True):
+        for p, tag, ln, h, v, w, hb, nx, ny, is_leaf in nodes:
+            if p != page or ln <= 0:
+                continue
+            if not allow_external and tag not in proj_tags:
+                continue
+            box_h = max(hb, 10.0)
+            box_w = max(w, 12.0)
+            top = v - box_h - 2.0
+            bot = v + 3.0
+            left = h - 2.0
+            right = h + box_w + 2.0
+
+            dy = 0.0 if top <= y <= bot else min(abs(y - top), abs(y - bot))
+            dx = 0.0 if left <= x <= right else min(abs(x - left), abs(x - right))
+            # Prefer exact box containment, vertical proximity (line accuracy), and leaf nodes
+            leaf_dx = abs(x - nx) * 0.05 if is_leaf else 4.0
+            score = dy * 6.0 + dx * 1.5 + leaf_dx
+            if score < best_score:
+                best_score = score
+                best_hit = (tag, ln)
+        if best_hit is not None and best_score < 60.0:
+            break
+
+    if not best_hit:
+        return None
+    raw_input = inputs.get(best_hit[0], "")
+    return {"input": raw_input, "line": best_hit[1], "column": -1}
+
+
 def forward_sync(
     build_dir: Path,
     rel_file: str,
@@ -403,16 +641,16 @@ def forward_sync(
 ) -> Dict[str, object]:
     """Forward sync: TeX (file, line, col) -> PDF page & normalized highlight boxes."""
     synctex_bin = find_synctex_bin()
-    if not synctex_bin:
-        return {"ok": False, "error": "本机未找到 synctex 工具"}
 
     syncmap = load_syncmap(build_dir) or {}
     main_file = str(syncmap.get("main_file") or "main.tex")
     variant = str(syncmap.get("variant") or "src")
+    project_dir = Path(str(syncmap["project_dir"])) if syncmap.get("project_dir") else None
     pdf_path = _find_pdf_in_build(build_dir, main_file)
     if not pdf_path:
         return {"ok": False, "error": "当前构建目录未找到 PDF，请先编译"}
-    if not _has_synctex_file(build_dir, pdf_path):
+    synctex_file = _find_synctex_file(build_dir, pdf_path)
+    if not synctex_file:
         return {"ok": False, "error": "未找到 SyncTeX 索引文件，请重新编译 (⌘B)"}
 
     clean_rel = rel_file.replace("\\", "/").lstrip("./")
@@ -424,26 +662,41 @@ def forward_sync(
     env = _tex_env()
     # Try relative name first, then ./ prefix, then absolute path inside build_dir
     candidates = [clean_rel, f"./{clean_rel}", str(build_dir.resolve() / clean_rel)]
+    py_cache: Dict[str, object] = {}
 
     def _query_synctex_line(target_ln: int, target_col: int) -> List[Dict[str, float]]:
-        for cand in candidates:
-            spec = f"{target_ln}:{max(0, target_col)}:{cand}"
-            try:
-                proc = subprocess.run(
-                    [synctex_bin, "view", "-i", spec, "-o", pdf_path.name],
-                    cwd=str(build_dir),
-                    env=env,
-                    capture_output=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=10,
-                    **_no_window_kwargs(),
-                )
-            except (subprocess.TimeoutExpired, OSError):
-                continue
-            recs = _parse_synctex_view_output(proc.stdout or "")
-            if recs:
-                return recs
+        if synctex_bin:
+            for cand in candidates:
+                spec = f"{target_ln}:{max(0, target_col)}:{cand}"
+                try:
+                    proc = subprocess.run(
+                        [synctex_bin, "view", "-i", spec, "-o", pdf_path.name],
+                        cwd=str(build_dir),
+                        env=env,
+                        capture_output=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=10,
+                        **_no_window_kwargs(),
+                    )
+                except (subprocess.TimeoutExpired, OSError):
+                    continue
+                recs = _parse_synctex_view_output(proc.stdout or "")
+                if recs:
+                    return recs
+        # Pure-Python `.synctex.gz` fallback (works without external synctex CLI, e.g. bundled Tectonic)
+        if "parsed" not in py_cache:
+            parsed = _parse_synctex_python(synctex_file)
+            py_cache["parsed"] = parsed
+            py_cache["tags"] = (
+                _match_input_tags(parsed["inputs"], clean_rel, build_dir, project_dir)  # type: ignore[arg-type]
+                if parsed
+                else []
+            )
+        parsed = py_cache.get("parsed")
+        tags = py_cache.get("tags") or []
+        if parsed and tags:
+            return _python_forward_query(parsed, tags, target_ln)  # type: ignore[arg-type]
         return []
 
     matched_line = compiled_line
@@ -578,8 +831,6 @@ def inverse_sync(
 ) -> Dict[str, object]:
     """Inverse sync: PDF (page, x_pt, y_pt) -> project TeX (file, line, col)."""
     synctex_bin = find_synctex_bin()
-    if not synctex_bin:
-        return {"ok": False, "error": "本机未找到 synctex 工具"}
 
     syncmap = load_syncmap(build_dir) or {}
     main_file = str(syncmap.get("main_file") or "main.tex")
@@ -589,24 +840,33 @@ def inverse_sync(
     pdf_path = _find_pdf_in_build(build_dir, main_file)
     if not pdf_path:
         return {"ok": False, "error": "当前构建目录未找到 PDF，请先编译"}
-    if not _has_synctex_file(build_dir, pdf_path):
+    synctex_file = _find_synctex_file(build_dir, pdf_path)
+    if not synctex_file:
         return {"ok": False, "error": "未找到 SyncTeX 索引文件，请重新编译 (⌘B)"}
 
-    spec = f"{max(1, int(page))}:{x:.2f}:{y:.2f}:{pdf_path.name}"
-    try:
-        proc = subprocess.run(
-            [synctex_bin, "edit", "-o", spec],
-            cwd=str(build_dir),
-            env=_tex_env(),
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-            **_no_window_kwargs(),
-        )
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        return {"ok": False, "error": f"SyncTeX 反向定位调用失败：{exc}"}
-    parsed = _parse_synctex_edit_output(proc.stdout or "")
+    parsed: Optional[Dict[str, object]] = None
+    if synctex_bin:
+        spec = f"{max(1, int(page))}:{x:.2f}:{y:.2f}:{pdf_path.name}"
+        try:
+            proc = subprocess.run(
+                [synctex_bin, "edit", "-o", spec],
+                cwd=str(build_dir),
+                env=_tex_env(),
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                **_no_window_kwargs(),
+            )
+            parsed = _parse_synctex_edit_output(proc.stdout or "")
+        except (subprocess.TimeoutExpired, OSError):
+            parsed = None
+
+    if not parsed:
+        py_data = _parse_synctex_python(synctex_file)
+        if py_data:
+            parsed = _python_inverse_query(py_data, max(1, int(page)), x, y, build_dir, project_dir)
+
     if not parsed:
         return {"ok": False, "error": "未找到该 PDF 位置对应的 TeX 源码行"}
 

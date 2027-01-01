@@ -7,6 +7,7 @@ thesis .cls/.sty + .bib + figures) via XeLaTeX / pdfLaTeX / LuaLaTeX / Tectonic.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -31,8 +32,33 @@ def _no_window_kwargs() -> Dict[str, object]:
     return {}
 
 
+def discover_bundled_bin_dirs() -> List[str]:
+    """Return existing bundled helper binary directories (e.g. bundled tectonic.exe / tectonic)."""
+    raw: List[str] = []
+    env_bin = os.environ.get("HACHIMITEX_BUNDLED_BIN_DIR", "").strip()
+    if env_bin:
+        raw.append(env_bin)
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            raw.append(str(Path(meipass) / "bin"))
+        raw.append(str(Path(sys.executable).resolve().parent / "bin"))
+    repo_root = Path(__file__).resolve().parent.parent
+    raw.append(str(repo_root / "bin"))
+    raw.append(str(repo_root / "desktop" / "bin"))
+    raw.append(str(repo_root.parent / "bin"))
+
+    seen = set()
+    existing: List[str] = []
+    for p in raw:
+        if p and p not in seen and os.path.isdir(p):
+            seen.add(p)
+            existing.append(p)
+    return existing
+
+
 def discover_tex_paths() -> List[str]:
-    """Return existing TeX / Ghostscript / Poppler bin directories for macOS, Windows, and Linux."""
+    """Return existing TeX / Ghostscript / Poppler / bundled bin directories for macOS, Windows, and Linux."""
     candidates: List[str] = []
     if sys.platform == "win32":
         # TeX Live on Windows (newest year first)
@@ -88,6 +114,10 @@ def discover_tex_paths() -> List[str]:
                 pass
         candidates.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"])
 
+    # Append bundled helper binaries LAST so full system TeX Live / MiKTeX / MacTeX
+    # always take precedence while bundled Tectonic works zero-setup out of the box.
+    candidates.extend(discover_bundled_bin_dirs())
+
     seen = set()
     existing: List[str] = []
     for p in candidates:
@@ -112,12 +142,21 @@ def _build_env() -> Dict[str, str]:
 
 
 def detect_engines() -> Dict[str, Optional[str]]:
-    """Find installed TeX engines, citation processors, SyncTeX, Git & PDF rasterizers."""
+    """Find installed TeX engines, citation processors, SyncTeX, Git, bundled Tectonic & PDF rasterizers."""
     env = _build_env()
     path = env["PATH"]
     names = ["tectonic", "xelatex", "pdflatex", "lualatex", "bibtex", "biber", "latexmk", "synctex", "git"]
-    out = {name: shutil.which(name, path=path) for name in names}
-    # Check cross-platform PDF page rasterizer availability (Poppler / Ghostscript / MiKTeX mgs / TeX Live rungs)
+    out: Dict[str, Optional[str]] = {name: shutil.which(name, path=path) for name in names}
+
+    # Explicitly track whether bundled Tectonic is present inside app resources
+    bundled_tectonic: Optional[str] = None
+    bundled_dirs = discover_bundled_bin_dirs()
+    if bundled_dirs:
+        bundled_tectonic = shutil.which("tectonic", path=os.pathsep.join(bundled_dirs))
+    out["tectonic_bundled"] = bundled_tectonic
+    out["synctex_builtin"] = "python"
+
+    # Check cross-platform PDF page rasterizer availability (Poppler / Ghostscript / MiKTeX mgs / PyMuPDF)
     gs_candidates = ["gswin64c", "gswin32c", "mgs", "rungs", "gs"] if sys.platform == "win32" else ["gs", "rungs"]
     raster = shutil.which("pdftoppm", path=path)
     if not raster:
@@ -126,6 +165,8 @@ def detect_engines() -> Dict[str, Optional[str]]:
             if found:
                 raster = found
                 break
+    if not raster and importlib.util.find_spec("fitz") is not None:
+        raster = "pymupdf"
     out["pdf_raster"] = raster
     return out
 
@@ -552,7 +593,8 @@ def compile_tex(
         return {
             "success": False,
             "engine": chosen,
-            "error": "本机未检测到任何 TeX 编译器（xelatex / pdflatex / lualatex / tectonic）。",
+            "missing_tex": True,
+            "error": "本机未检测到任何 TeX 编译器（请安装 MiKTeX / MacTeX，或使用内置 Tectonic 版安装包）。",
             "diagnostics": [],
             "injected_packages": injected_packages,
             "elapsed_ms": int((time.time() - t0) * 1000),
@@ -570,12 +612,14 @@ def compile_tex(
     passes = 0
     bib_ran = False
     stdout_all: List[str] = []
+    tectonic_stderr = ""
 
     def run_pass() -> subprocess.CompletedProcess:
-        nonlocal passes
+        nonlocal passes, tectonic_stderr
         passes += 1
         if chosen == "tectonic":
-            cmd = [engine_bin, "--synctex", "--keep-logs", main_path.name]
+            cmd = [engine_bin, "--synctex", "--keep-logs", "--keep-intermediates", main_path.name]
+            pass_timeout = 240
         else:
             cmd = [
                 engine_bin,
@@ -584,6 +628,7 @@ def compile_tex(
                 "-file-line-error",
                 main_path.name,
             ]
+            pass_timeout = 60
         proc = subprocess.run(
             cmd,
             cwd=str(build_dir),
@@ -591,15 +636,21 @@ def compile_tex(
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=60,
+            timeout=pass_timeout,
             **_no_window_kwargs(),
         )
-        stdout_all.append(f"=== Pass {passes} ({chosen}) ===\n" + (proc.stdout or "")[-4000:])
+        combined = (proc.stdout or "")
+        if proc.stderr:
+            if chosen == "tectonic":
+                tectonic_stderr = proc.stderr
+            combined = (combined + "\n" + proc.stderr).strip()
+        stdout_all.append(f"=== Pass {passes} ({chosen}) ===\n" + combined[-4000:])
         return proc
 
     try:
         proc1 = run_pass()
-        log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else (proc1.stdout or "")
+        fallback_out = ((proc1.stdout or "") + "\n" + (proc1.stderr or "")).strip()
+        log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else fallback_out
 
         # Auto-run bibtex or biber if needed (when not using tectonic which handles it natively)
         if chosen != "tectonic":
@@ -649,10 +700,15 @@ def compile_tex(
                     log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else (proc3.stdout or "")
 
     except subprocess.TimeoutExpired:
+        timeout_hint = (
+            "内置 Tectonic 首次下载宏包超时（240s），请检查网络或安装本机 MiKTeX / MacTeX。"
+            if chosen == "tectonic"
+            else "编译超时（60s），可能存在宏展开死循环。"
+        )
         return {
             "success": False,
             "engine": chosen,
-            "error": "编译超时（60s），可能存在宏展开死循环。",
+            "error": timeout_hint,
             "diagnostics": [],
             "injected_packages": injected_packages,
             "elapsed_ms": int((time.time() - t0) * 1000),
@@ -660,6 +716,28 @@ def compile_tex(
 
     log_diags = parse_tex_log(log_text)
     has_pdf = pdf_path.exists() and pdf_path.stat().st_size > 0
+    if not has_pdf and chosen == "tectonic" and not log_diags and tectonic_stderr.strip():
+        low_err = tectonic_stderr.lower()
+        if any(k in low_err for k in ("network", "dns", "connect", "timed out", "ssl", "certificate", "download", "bundle")):
+            log_diags.append(
+                TeXLogDiagnostic(
+                    severity="error",
+                    line=None,
+                    raw_message=tectonic_stderr.strip().splitlines()[-1][:220],
+                    friendly_message="内置 Tectonic 首次编译需联网按需下载 TeX 宏包，当前网络访问受限。",
+                    suggestion="请保持联网后重试，或在「帮助 → TeX 引擎」中安装本地完整版 MiKTeX / MacTeX。",
+                )
+            )
+        else:
+            log_diags.append(
+                TeXLogDiagnostic(
+                    severity="error",
+                    line=None,
+                    raw_message=tectonic_stderr.strip().splitlines()[-1][:220],
+                    friendly_message="内置 Tectonic 编译未通过，请展开下方编译日志查看详情。",
+                    suggestion="若使用了特殊中文/高校学位模板，建议安装本机 MiKTeX 或 TeX Live 以获得完整宏包支持。",
+                )
+            )
     has_fatal_error = any(d.severity == "error" for d in log_diags)
     success = has_pdf and not has_fatal_error
 

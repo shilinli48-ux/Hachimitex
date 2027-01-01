@@ -19,6 +19,7 @@ window.HACHIMITEX_REF = {
     { id: "export_zip", title: "导出投稿 / arXiv 干净源码包", desc: "一键打包 .zip，可选去 % 注释并附带 .bbl 与插图", shortcut: "工具栏" },
     { id: "settings", title: "打开偏好设置", desc: "调整字号、缩进、高亮/补全开关与编译自动同步偏好", shortcut: "⌘," },
     { id: "api_guide", title: "小白 API 配置教程（DeepSeek / Gemini）", desc: "手把手教你获取 DeepSeek、Google Gemini、硅基流动或本地 Ollama 并一键填入", shortcut: "⌘/" },
+    { id: "tex_guide", title: "TeX 编译引擎说明与安装引导", desc: "查看本机 TeX 引擎、内置 Tectonic 说明及 Windows MiKTeX / macOS MacTeX 一键安装命令", shortcut: "⌘/" },
     { id: "help", title: "打开帮助与 LaTeX 速查手册", desc: "随时搜索并点击插入数学符号、语法模板与常用宏包", shortcut: "⌘/" },
   ],
 
@@ -413,6 +414,84 @@ window.HACHIMITEX_REF = {
       {
         q: "配置完怎么开始翻译段落？",
         a: "保存后回到论文页面，按住 ⌥+点击（Windows 为 Alt+点击）编辑器或高清 PDF 中的任意段落，或者把光标放在段落里按 ⌥T，就会只翻译这一段并完整保护公式与 \\cite{}。",
+      },
+    ],
+  },
+
+  TEX_GUIDE: {
+    introTitle: "已内置 Tectonic 开箱编译 + 自动兼容完整版 MiKTeX / MacTeX / TeX Live",
+    introDesc:
+      "Hachimitex 发行版已内置轻量级 Tectonic（基于 XeTeX），即使电脑上从未装过任何 TeX 软件，解压打开即可直接编译 PDF 与双向跳转。如果你的电脑已安装 MiKTeX、MacTeX 或 TeX Live，「自动」模式会优先使用完整版以获得最佳的离线速度与复杂学位模板兼容性。",
+    options: [
+      {
+        id: "tectonic",
+        name: "Tectonic（软件内置 · 免安装开箱即用）",
+        badge: "已随安装包内置 · 零配置",
+        badgeTone: "ok",
+        os: "macOS & Windows 通用",
+        size: "已内置（首次编译自动按需缓存约 20~40 MB 宏包）",
+        urls: [
+          { label: "Tectonic 项目官网", url: "https://tectonic-typesetting.github.io/" },
+        ],
+        steps: [
+          "无需下载或配置任何环境变量，点击顶部「编译」按钮（或按 ⌘B）即可自动启用。",
+          "第一次编译某类论文模板时，Tectonic 会联网按需拉取缺失宏包（约需 15～60 秒），之后永久缓存在本机，后续编译通常 1～3 秒完成。",
+          "内置纯 Python SyncTeX 解析器与 PyMuPDF / PDFKit，开箱即支持高清分页预览与双向跳转。",
+        ],
+        tip: "适合日常快速写作、顶会英文论文与零基础上手；若需长期完全断网编译或使用非常冷门的高校学位 .cls 模板，可按需再装下方完整版 TeX。",
+      },
+      {
+        id: "miktex",
+        name: "MiKTeX（Windows 推荐完整版 · 按需装包）",
+        badge: "Windows 推荐 · 体积轻巧",
+        badgeTone: "accent",
+        os: "Windows 10 / 11",
+        size: "安装包约 140 MB（用到哪个宏包自动下载）",
+        urls: [
+          { label: "MiKTeX 官方下载页", url: "https://miktex.org/download" },
+        ],
+        cliCommand: "winget install MiKTeX.MiKTeX",
+        steps: [
+          "推荐直接打开 Windows PowerShell 运行上方 winget 命令，或点击官方下载页下载 Basic MiKTeX Installer 安装。",
+          "安装过程中在「Install missing packages on-the-fly」选择「Always」（遇到缺宏包自动补装，最省心）。",
+          "装完后重启 Hachimitex，程序会自动扫描并识别 MiKTeX 路径，完全不用手动改 PATH 环境变量。",
+        ],
+        tip: "Windows 写中文学位论文或投 IEEE/ACM/Elsevier 期刊时，MiKTeX 兼容性极佳且不占硬盘。",
+      },
+      {
+        id: "mactex",
+        name: "MacTeX（macOS 推荐完整版）",
+        badge: "macOS 推荐 · 一行命令安装",
+        badgeTone: "accent",
+        os: "macOS 13+",
+        size: "完整离线约 4 GB（含全套 XeLaTeX / 中文字体 / 顶会模板）",
+        urls: [
+          { label: "MacTeX 官方主页", url: "https://tug.org/mactex/" },
+        ],
+        cliCommand: "brew install --cask mactex-no-gui",
+        steps: [
+          "打开 macOS「终端」，运行上方 Homebrew 一行命令（或前往官网下载 MacTeX.pkg 双击安装）。",
+          "安装完成后直接重启 Hachimitex，顶部「本机环境」将自动点亮 XeLaTeX / pdfLaTeX / BibTeX。",
+          "「自动」编译模式会优先调用本机 MacTeX，实现完全断网离线秒编。",
+        ],
+        tip: "如硬盘空间紧张，也可用 brew install --cask basictex 安装轻量版（约 100 MB）。",
+      },
+      {
+        id: "texlive",
+        name: "TeX Live（跨平台全量离线版）",
+        badge: "最全宏包 · 适合完全离线环境",
+        badgeTone: "muted",
+        os: "Windows / macOS / Linux",
+        size: "完整版约 6～8 GB（一次性装全所有 CTAN 宏包）",
+        urls: [
+          { label: "TeX Live 官方安装器", url: "https://tug.org/texlive/acquire-netinstall.html" },
+          { label: "清华大学镜像站（国内下载更快）", url: "https://mirrors.tuna.tsinghua.edu.cn/CTAN/systems/texlive/Images/" },
+        ],
+        steps: [
+          "国内用户推荐从清华镜像站下载 texlive.iso 镜像挂载安装，速度比官网快很多。",
+          "装完后重启 Hachimitex，自动识别 C:\\texlive\\20xx 与 /usr/local/texlive 路径。",
+        ],
+        tip: "适合需要长时间断网写硕博大论文、且不介意占用硬盘空间的用户。",
       },
     ],
   },

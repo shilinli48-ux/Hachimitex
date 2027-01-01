@@ -1542,6 +1542,69 @@ A & B & C \\
             self.assertEqual(code, 200)
             self.assertTrue(zip_bytes.startswith(b"PK"))
 
+    def test_21_python_synctex_fallback_and_bundled_tectonic_discovery(self) -> None:
+        """Pure-Python .synctex.gz parser works with zero synctex CLI, and bundled tectonic is auto-discovered."""
+        import os
+        import stat
+        from unittest import mock
+        from engine.synctex import forward_sync, inverse_sync
+
+        # 1. Bundled tectonic discovery via HACHIMITEX_BUNDLED_BIN_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            fake_tec = bin_dir / ("tectonic.exe" if sys.platform == "win32" else "tectonic")
+            fake_tec.write_text("#!/bin/sh\necho tectonic 0.17.0\n", encoding="utf-8")
+            fake_tec.chmod(fake_tec.stat().st_mode | stat.S_IXUSR)
+            with mock.patch.dict(os.environ, {"HACHIMITEX_BUNDLED_BIN_DIR": str(bin_dir)}):
+                eng = detect_engines()
+                self.assertEqual(eng.get("synctex_builtin"), "python")
+                self.assertIsNotNone(eng.get("tectonic"))
+                self.assertEqual(Path(str(eng.get("tectonic_bundled"))).resolve(), fake_tec.resolve())
+
+        # 2. Pure-Python SyncTeX fallback (monkeypatch find_synctex_bin -> None)
+        engines = detect_engines()
+        if not (engines.get("xelatex") or engines.get("pdflatex")):
+            self.skipTest("No TeX engine installed to generate .synctex.gz")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proj_dir = tmp_path / "proj"
+            build_root = tmp_path / "builds"
+            proj_dir.mkdir()
+            src = (
+                "\\documentclass{article}\n"
+                "\\begin{document}\n"
+                "First line of pure python synctex verification.\n\n"
+                "Second paragraph on line five for inverse check.\n"
+                "\\end{document}\n"
+            )
+            (proj_dir / "main.tex").write_text(src, encoding="utf-8")
+            res = compile_tex(
+                src,
+                proj_dir,
+                build_root,
+                main_filename="main.tex",
+                engine_pref="pdflatex" if engines.get("pdflatex") else "xelatex",
+                auto_inject_packages=False,
+                pdfrender_bin=PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+            )
+            self.assertTrue(res["has_pdf"])
+            self.assertTrue(res["has_synctex"])
+            bdir = Path(str(res["pdf_path"])).parent
+
+            with mock.patch("engine.synctex.find_synctex_bin", return_value=None):
+                fwd = forward_sync(bdir, "main.tex", 3, 1)
+                self.assertTrue(fwd["ok"], f"Python forward_sync failed: {fwd}")
+                self.assertEqual(fwd["page"], 1)
+                self.assertTrue(len(fwd["boxes"]) >= 1)
+                b0 = fwd["boxes"][0]
+
+                inv = inverse_sync(bdir, 1, float(b0["h"]) + 12.0, float(b0["v"]) - 2.0)
+                self.assertTrue(inv["ok"], f"Python inverse_sync failed: {inv}")
+                self.assertEqual(inv["file"], "main.tex")
+                self.assertIn(int(inv["line"]), (3, 4))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

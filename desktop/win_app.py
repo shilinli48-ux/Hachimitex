@@ -58,6 +58,11 @@ def main() -> None:
     data_dir = Path.home() / ".hachimitex"
     _migrate_legacy_data_dir(data_dir)
 
+    for cand_bin in (APP_ROOT / "bin", APP_ROOT / "desktop" / "bin"):
+        if cand_bin.is_dir():
+            os.environ.setdefault("HACHIMITEX_BUNDLED_BIN_DIR", str(cand_bin))
+            break
+
     pdfrender = APP_ROOT / "desktop" / "bin" / "pdfrender"
     if not (sys.platform == "darwin" and pdfrender.exists()):
         pdfrender = None
