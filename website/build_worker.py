@@ -28,7 +28,14 @@ def build() -> None:
 const INDEX_HTML = {json.dumps(html_text, ensure_ascii=False)};
 const ICON_B64 = {json.dumps(icon_b64)};
 const ICON_MIME = {json.dumps(icon_mime)};
-const GITHUB_RELEASE_API = "https://api.github.com/repos/shilinli48-ux/Hachimitex/releases/latest";
+const REPO = "shilinli48-ux/Hachimitex";
+const GITHUB_RELEASE_API = `https://api.github.com/repos/${{REPO}}/releases/latest`;
+const ALLOWED_ASSETS = new Set([
+  "Hachimitex-macOS.dmg",
+  "Hachimitex-macOS.zip",
+  "Hachimitex-Windows-x64.zip",
+]);
+const TAG_RE = /^v[0-9]+\\.[0-9]+\\.[0-9]+(?:-[a-zA-Z0-9.]+)?$/;
 
 function decodeBase64Bytes(b64) {{
   const bin = atob(b64);
@@ -39,9 +46,61 @@ function decodeBase64Bytes(b64) {{
 
 let cachedIconBytes = null;
 
+async function handleProxyDownload(request, url) {{
+  const filename = url.pathname.slice("/dl/".length);
+  if (!ALLOWED_ASSETS.has(filename)) {{
+    return new Response("Not Found", {{ status: 404 }});
+  }}
+  const tagParam = (url.searchParams.get("tag") || "").trim();
+  const upstreamUrl = TAG_RE.test(tagParam)
+    ? `https://github.com/${{REPO}}/releases/download/${{tagParam}}/${{filename}}`
+    : `https://github.com/${{REPO}}/releases/latest/download/${{filename}}`;
+
+  const fwdHeaders = new Headers({{ "User-Agent": "Hachimitex-Download-Proxy/1.0" }});
+  for (const h of ["Range", "If-Range", "If-None-Match", "If-Modified-Since"]) {{
+    const val = request.headers.get(h);
+    if (val) fwdHeaders.set(h, val);
+  }}
+
+  const upstream = await fetch(upstreamUrl, {{
+    method: request.method === "HEAD" ? "HEAD" : "GET",
+    headers: fwdHeaders,
+    redirect: "follow",
+  }});
+
+  if (!upstream.ok && upstream.status !== 206 && upstream.status !== 304) {{
+    return Response.redirect(upstreamUrl, 302);
+  }}
+
+  const respHeaders = new Headers();
+  for (const h of [
+    "Content-Length",
+    "Content-Range",
+    "Accept-Ranges",
+    "ETag",
+    "Last-Modified",
+  ]) {{
+    const val = upstream.headers.get(h);
+    if (val) respHeaders.set(h, val);
+  }}
+  if (!respHeaders.has("Accept-Ranges")) respHeaders.set("Accept-Ranges", "bytes");
+  respHeaders.set("Content-Type", "application/octet-stream");
+  respHeaders.set("Content-Disposition", `attachment; filename="${{filename}}"`);
+  respHeaders.set("Cache-Control", TAG_RE.test(tagParam) ? "public, max-age=86400" : "public, max-age=300");
+
+  return new Response(request.method === "HEAD" ? null : upstream.body, {{
+    status: upstream.status,
+    headers: respHeaders,
+  }});
+}}
+
 export default {{
   async fetch(request) {{
     const url = new URL(request.url);
+
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname.startsWith("/dl/")) {{
+      return handleProxyDownload(request, url);
+    }}
 
     if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {{
       return new Response(INDEX_HTML, {{

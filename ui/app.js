@@ -98,7 +98,20 @@ function escapeHtml(str) {
 }
 
 /* ---------- Bootstrap ---------- */
+function startWindowHeartbeat() {
+  // Keep Windows standalone browser-mode server alive even if msedge.exe hands off the window to an existing Edge process.
+  setInterval(() => {
+    fetch("/api/ping", { cache: "no-store" }).catch(() => {});
+  }, 8000);
+  window.addEventListener("pagehide", () => {
+    try {
+      if (navigator.sendBeacon) navigator.sendBeacon("/api/window-closed", "{}");
+    } catch {}
+  });
+}
+
 async function init() {
+  startWindowHeartbeat();
   bindEvents();
   const status = await api("GET", "/api/status");
   state.settings = status.settings;

@@ -68,6 +68,9 @@ class AppContext:
         self.store = WorkspaceStore(data_dir)
         self.trans_cache = TranslationCache(data_dir / "hachimitex.db")
         self.server_port: int = 0
+        self.last_activity: float = time.time()
+        self.has_client_connected: bool = False
+        self.window_closed_at: Optional[float] = None
         self._oauth_lock = threading.Lock()
         self.pending_web_oauth: Dict[str, Dict[str, object]] = {}
         self._bootstrap_templates()
@@ -379,8 +382,9 @@ def make_handler(ctx: AppContext):
 
         def _safe_error_reply(self, exc: Exception) -> None:
             try:
-                traceback.print_exc()
-            except OSError:
+                if sys.stderr is not None:
+                    traceback.print_exc()
+            except Exception:
                 pass
             try:
                 self._send_json(500, {"error": str(exc)})
@@ -420,9 +424,16 @@ def make_handler(ctx: AppContext):
                 self._safe_error_reply(exc)
 
         def _handle_get(self, send_body: bool = True) -> None:
+            ctx.last_activity = time.time()
+            ctx.has_client_connected = True
+            ctx.window_closed_at = None
             parsed = urlparse(self.path)
             path = unquote(parsed.path)
             qs = parse_qs(parsed.query)
+
+            if path == "/api/ping":
+                self._send_json(200, {"ok": True})
+                return
 
             # Static UI
             if path in {"/", "/index.html"}:
@@ -696,6 +707,16 @@ def make_handler(ctx: AppContext):
         def _handle_post(self) -> None:
             parsed = urlparse(self.path)
             path = unquote(parsed.path)
+            if path == "/api/window-closed":
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > 0:
+                    self.rfile.read(length)
+                ctx.window_closed_at = time.time()
+                self._send_json(200, {"ok": True})
+                return
+            ctx.last_activity = time.time()
+            ctx.has_client_connected = True
+            ctx.window_closed_at = None
             body = self._read_json()
 
             # 1. Real-time AST lint + Auto-package analysis

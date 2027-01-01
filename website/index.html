@@ -324,20 +324,21 @@
       </p>
 
       <div class="dl-actions" id="dlActions">
-        <a id="btnDlPrimary" class="btn btn-primary" href="https://github.com/shilinli48-ux/Hachimitex/releases/latest/download/Hachimitex-macOS.dmg">
+        <a id="btnDlPrimary" class="btn btn-primary" href="/dl/Hachimitex-macOS.dmg">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.2v9.6M6.2 9.4 10 13.2l3.8-3.8M3.5 15.8h13"/></svg>
           <span id="btnDlPrimaryText">下载 macOS 版 (.dmg)</span>
         </a>
-        <a id="btnDlSecondary" class="btn btn-secondary" href="https://github.com/shilinli48-ux/Hachimitex/releases/latest/download/Hachimitex-Windows-x64.zip">
+        <a id="btnDlSecondary" class="btn btn-secondary" href="/dl/Hachimitex-Windows-x64.zip">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.2v9.6M6.2 9.4 10 13.2l3.8-3.8M3.5 15.8h13"/></svg>
           <span id="btnDlSecondaryText">下载 Windows 绿色版 (.zip)</span>
         </a>
       </div>
 
       <div class="dl-meta">
-        <span id="sizeMeta">macOS 13+ (Apple Silicon / Intel 通用) · Windows 10/11 (64位解压即编译 · 已内置 Tectonic)</span>
-        <a id="linkMacZip" href="https://github.com/shilinli48-ux/Hachimitex/releases/latest/download/Hachimitex-macOS.zip">macOS 绿色 .zip</a>
-        <a href="https://github.com/shilinli48-ux/Hachimitex/releases" target="_blank" rel="noopener">查看全部发布说明 →</a>
+        <span id="sizeMeta">已开启 Cloudflare 边缘加速（支持断点续传） · 内置 Tectonic 免装 TeX</span>
+        <a id="linkMacZip" href="/dl/Hachimitex-macOS.zip">macOS 绿色 .zip</a>
+        <a id="linkGithubDirect" href="https://github.com/shilinli48-ux/Hachimitex/releases/latest" target="_blank" rel="noopener">GitHub 原站直链（备用）</a>
+        <a href="https://github.com/shilinli48-ux/Hachimitex/releases" target="_blank" rel="noopener">全部版本 →</a>
       </div>
       <div id="buildBanner" class="build-banner"></div>
     </section>
@@ -475,9 +476,11 @@ the incremental cost obeys <span class="c-ref">\eqref{eq:latency}</span>:
   <script>
     const REPO = "shilinli48-ux/Hachimitex";
     const FALLBACK = {
-      macDmg: `https://github.com/${REPO}/releases/latest/download/Hachimitex-macOS.dmg`,
-      macZip: `https://github.com/${REPO}/releases/latest/download/Hachimitex-macOS.zip`,
-      winZip: `https://github.com/${REPO}/releases/latest/download/Hachimitex-Windows-x64.zip`,
+      macDmg: "/dl/Hachimitex-macOS.dmg",
+      macZip: "/dl/Hachimitex-macOS.zip",
+      winZip: "/dl/Hachimitex-Windows-x64.zip",
+      ghMacDmg: `https://github.com/${REPO}/releases/latest/download/Hachimitex-macOS.dmg`,
+      ghWinZip: `https://github.com/${REPO}/releases/latest/download/Hachimitex-Windows-x64.zip`,
     };
 
     const isWin = /Win/i.test(navigator.platform || navigator.userAgent || "");
@@ -514,12 +517,14 @@ the incremental cost obeys <span class="c-ref">\eqref{eq:latency}</span>:
       return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     }
 
-    function applyLinks(macDmgUrl, macZipUrl, winZipUrl, macSize, winSize) {
+    function applyLinks(macDmgUrl, macZipUrl, winZipUrl, macSize, winSize, ghDirectUrl) {
       const pBtn = document.getElementById("btnDlPrimary");
       const pTxt = document.getElementById("btnDlPrimaryText");
       const sBtn = document.getElementById("btnDlSecondary");
       const sTxt = document.getElementById("btnDlSecondaryText");
       document.getElementById("linkMacZip").href = macZipUrl;
+      const ghLink = document.getElementById("linkGithubDirect");
+      if (ghLink && ghDirectUrl) ghLink.href = ghDirectUrl;
 
       const macLabel = `下载 macOS 版 (.dmg)${macSize ? ` · ${macSize}` : ""}`;
       const winLabel = `下载 Windows 绿色版 (.zip)${winSize ? ` · ${winSize}` : ""}`;
@@ -539,7 +544,7 @@ the incremental cost obeys <span class="c-ref">\eqref{eq:latency}</span>:
       }
     }
 
-    applyLinks(FALLBACK.macDmg, FALLBACK.macZip, FALLBACK.winZip, "", "");
+    applyLinks(FALLBACK.macDmg, FALLBACK.macZip, FALLBACK.winZip, "", "", isWin ? FALLBACK.ghWinZip : FALLBACK.ghMacDmg);
 
     fetch("/api/latest-release")
       .then((r) => (r.ok ? r.json() : null))
@@ -550,17 +555,22 @@ the incremental cost obeys <span class="c-ref">\eqref{eq:latency}</span>:
           banner.textContent = "首个跨平台安装包正在 GitHub Actions 云端自动构建中，约 3 分钟后刷新即可直接下载。";
           return;
         }
+        const tag = encodeURIComponent(rel.tag_name);
         document.getElementById("versionLabel").textContent = `${rel.tag_name} · macOS & Windows 免费开源`;
         const assets = rel.assets || [];
         const macDmg = assets.find((a) => /macOS.*\.dmg$/i.test(a.name));
         const macZip = assets.find((a) => /macOS.*\.zip$/i.test(a.name));
         const winZip = assets.find((a) => /Windows.*\.zip$/i.test(a.name));
+        const ghPrimary = isWin
+          ? (winZip && winZip.browser_download_url) || FALLBACK.ghWinZip
+          : (macDmg && macDmg.browser_download_url) || FALLBACK.ghMacDmg;
         applyLinks(
-          (macDmg && macDmg.browser_download_url) || FALLBACK.macDmg,
-          (macZip && macZip.browser_download_url) || FALLBACK.macZip,
-          (winZip && winZip.browser_download_url) || FALLBACK.winZip,
+          `/dl/Hachimitex-macOS.dmg?tag=${tag}`,
+          `/dl/Hachimitex-macOS.zip?tag=${tag}`,
+          `/dl/Hachimitex-Windows-x64.zip?tag=${tag}`,
           macDmg ? formatMB(macDmg.size) : "",
-          winZip ? formatMB(winZip.size) : ""
+          winZip ? formatMB(winZip.size) : "",
+          ghPrimary
         );
       })
       .catch(() => {});

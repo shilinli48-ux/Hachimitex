@@ -5,8 +5,8 @@ $ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $RootDir
 
-Write-Host "[1/3] Checking PyInstaller & PyMuPDF..." -ForegroundColor Cyan
-python -m pip install --upgrade pip pyinstaller pymupdf
+Write-Host "[1/3] Checking PyInstaller, PyMuPDF & pywebview..." -ForegroundColor Cyan
+python -m pip install --upgrade pip pyinstaller pymupdf pywebview
 
 Write-Host "[2/3] Bundling Hachimitex.exe (portable windowed app)..." -ForegroundColor Cyan
 $pyiArgs = @(
@@ -20,7 +20,11 @@ $pyiArgs = @(
     "--add-data", "engine;engine",
     "--collect-submodules", "engine",
     "--hidden-import", "fitz",
-    "--collect-all", "pymupdf"
+    "--hidden-import", "clr",
+    "--collect-all", "pymupdf",
+    "--collect-all", "webview",
+    "--collect-all", "pythonnet",
+    "--collect-all", "clr_loader"
 )
 
 $tectonicExe = Join-Path $RootDir "desktop\bin\tectonic.exe"
