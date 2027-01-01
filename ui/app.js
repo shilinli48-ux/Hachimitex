@@ -3970,6 +3970,18 @@ function bindEvents() {
     closeModal("modalSettings");
     $("btnApiSettings").click();
   });
+  if ($("btnSettingsOpenApiGuide")) {
+    $("btnSettingsOpenApiGuide").addEventListener("click", () => {
+      closeModal("modalSettings");
+      openHelpModal("api");
+    });
+  }
+  if ($("btnOpenApiGuideFromModal")) {
+    $("btnOpenApiGuideFromModal").addEventListener("click", () => {
+      closeModal("modalApi");
+      openHelpModal("api");
+    });
+  }
   $("btnSettingsOpenGit").addEventListener("click", () => {
     closeModal("modalSettings");
     $("btnCloudSync").click();
@@ -4065,17 +4077,35 @@ function executeCommandById(cmdId) {
     case "sidebar": return toggleSidebar();
     case "export_zip": return $("btnExportZip").click();
     case "settings": return openSettingsModal();
+    case "api_guide": return openHelpModal("api");
     case "help": return openHelpModal();
     default:
       showToast("请直接在对应区域使用该快捷键");
   }
 }
 
+function openApiModalForProvider(providerId) {
+  closeModal("modalHelp");
+  closeModal("modalSettings");
+  openModal("modalApi");
+  if ($("llmProvider") && providerId) {
+    $("llmProvider").value = providerId;
+    populateProviderFields(providerId);
+  }
+  setTimeout(() => {
+    if (providerId === "ollama") {
+      if ($("btnTestApi")) $("btnTestApi").focus();
+    } else if ($("llmApiKey")) {
+      $("llmApiKey").focus();
+    }
+  }, 60);
+}
+
 function renderSettingsCommands() {
   const container = $("settingsCommandList");
   const ref = window.HACHIMITEX_REF;
   if (!container || !ref) return;
-  const runnable = new Set(["compile", "save", "undo", "redo", "find", "replace", "jump_pdf", "translate", "bib", "sidebar", "export_zip", "help"]);
+  const runnable = new Set(["compile", "save", "undo", "redo", "find", "replace", "jump_pdf", "translate", "bib", "sidebar", "export_zip", "api_guide", "help"]);
   container.innerHTML = ref.COMMANDS.map(
     (c) => `
     <div class="ref-cmd-row">
@@ -4206,6 +4236,112 @@ function renderHelpTab(tabName) {
         `</div>`;
     }
     body.innerHTML = html || `<div class="muted-hint">未找到匹配的指引或指令。</div>`;
+    return;
+  }
+
+  if (tabName === "api") {
+    const apiGuide = ref.API_GUIDE;
+    if (!apiGuide) {
+      body.innerHTML = `<div class="muted-hint">暂无 API 教程数据。</div>`;
+      return;
+    }
+    const providers = apiGuide.providers.filter((p) => {
+      if (!kw) return true;
+      const hay = `${p.id} ${p.name} ${p.badge} ${p.model} ${p.baseUrl} ${p.cost} ${p.network} ${p.tip} ${p.steps.join(" ")} ${p.urls.map((u) => `${u.label} ${u.url}`).join(" ")}`.toLowerCase();
+      return hay.includes(kw);
+    });
+    const faqs = apiGuide.faq.filter((f) => !kw || `${f.q} ${f.a}`.toLowerCase().includes(kw));
+
+    let html = "";
+    if (!kw) {
+      html += `
+        <div class="api-guide-banner">
+          <h4>${escapeHtml(apiGuide.introTitle)}</h4>
+          <p>${escapeHtml(apiGuide.introDesc)}</p>
+        </div>`;
+    }
+
+    if (providers.length) {
+      html += `<div class="ref-group-title">主流模型 API 获取与配置步骤（小白照做即可）</div><div class="api-guide-list">` +
+        providers
+          .map((p) => {
+            const badgeCls =
+              p.badgeTone === "ok"
+                ? "badge badge-ok"
+                : p.badgeTone === "accent"
+                  ? "api-badge-accent"
+                  : "badge badge-muted";
+            const urlsHtml = p.urls
+              .map(
+                (u) => `
+                <span class="api-url-pill">
+                  <a class="api-url-link" href="${escapeHtml(u.url)}" target="_blank" rel="noopener">${escapeHtml(u.label)} ↗</a>
+                  <span class="api-url-raw">${escapeHtml(u.url.replace(/^https?:\/\//, ""))}</span>
+                  <button type="button" class="api-copy-btn" data-copy="${escapeHtml(u.url)}">复制</button>
+                </span>`
+              )
+              .join("");
+            const cliHtml = p.cliCommand
+              ? `<div class="api-cli-row"><code>${escapeHtml(p.cliCommand)}</code><button type="button" class="api-copy-btn" data-copy="${escapeHtml(p.cliCommand)}">复制命令</button></div>`
+              : "";
+            const stepsHtml = p.steps.map((st) => `<li>${escapeHtml(adaptShortcuts(st))}</li>`).join("");
+            return `
+              <div class="api-guide-card">
+                <div class="api-guide-head">
+                  <div class="api-guide-title-row">
+                    <span class="api-guide-title">${escapeHtml(p.name)}</span>
+                    <span class="${badgeCls}">${escapeHtml(p.badge)}</span>
+                  </div>
+                  <button type="button" class="btn btn-xs btn-primary btn-api-quick-setup" data-provider="${escapeHtml(p.id)}">一键填入并去配置 →</button>
+                </div>
+                <div class="api-guide-meta">
+                  <div><strong>推荐模型：</strong><code>${escapeHtml(p.model)}</code></div>
+                  <div><strong>网络要求：</strong>${escapeHtml(p.network)}</div>
+                  <div><strong>费用参考：</strong>${escapeHtml(p.cost)}</div>
+                  <div><strong>Base URL：</strong><code>${escapeHtml(p.baseUrl)}</code></div>
+                </div>
+                <div class="api-url-list">${urlsHtml}</div>
+                ${cliHtml}
+                <ol class="api-guide-steps">${stepsHtml}</ol>
+                <div class="ref-card-tip">小贴士：${escapeHtml(p.tip)}</div>
+              </div>`;
+          })
+          .join("") +
+        `</div>`;
+    }
+
+    if (faqs.length) {
+      html += `<div class="ref-group-title">新手常见报错 10 秒排查</div><div class="ref-card-grid">` +
+        faqs
+          .map(
+            (f) => `
+            <div class="ref-card">
+              <div class="ref-card-title">${escapeHtml(f.q)}</div>
+              <div class="ref-card-desc">${escapeHtml(adaptShortcuts(f.a))}</div>
+            </div>`
+          )
+          .join("") +
+        `</div>`;
+    }
+
+    body.innerHTML = html || `<div class="muted-hint">未找到匹配的 API 配置说明，试试搜索 DeepSeek、Gemini 或 Ollama。</div>`;
+    body.querySelectorAll(".btn-api-quick-setup").forEach((btn) => {
+      btn.addEventListener("click", () => openApiModalForProvider(btn.dataset.provider));
+    });
+    body.querySelectorAll(".api-copy-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const txt = btn.dataset.copy || "";
+        try {
+          await navigator.clipboard.writeText(txt);
+          const old = btn.textContent;
+          btn.textContent = "已复制";
+          setTimeout(() => (btn.textContent = old), 1500);
+          showToast(`已复制：${txt}`, 1800);
+        } catch {
+          showToast(`请手动复制：${txt}`, 2600);
+        }
+      });
+    });
     return;
   }
 

@@ -18,6 +18,7 @@ window.HACHIMITEX_REF = {
     { id: "sidebar", title: "收起 / 展开左侧导航栏", desc: "折叠章节大纲与文件列表以获得更大写作与预览视野", shortcut: "⌘\\" },
     { id: "export_zip", title: "导出投稿 / arXiv 干净源码包", desc: "一键打包 .zip，可选去 % 注释并附带 .bbl 与插图", shortcut: "工具栏" },
     { id: "settings", title: "打开偏好设置", desc: "调整字号、缩进、高亮/补全开关与编译自动同步偏好", shortcut: "⌘," },
+    { id: "api_guide", title: "小白 API 配置教程（DeepSeek / Gemini）", desc: "手把手教你获取 DeepSeek、Google Gemini、硅基流动或本地 Ollama 并一键填入", shortcut: "⌘/" },
     { id: "help", title: "打开帮助与 LaTeX 速查手册", desc: "随时搜索并点击插入数学符号、语法模板与常用宏包", shortcut: "⌘/" },
   ],
 
@@ -288,4 +289,131 @@ window.HACHIMITEX_REF = {
       fix: "查看左下角「诊断」面板的未闭合环境/括号提示，点击报错条目直接跳到对应行补齐。",
     },
   ],
+
+  API_GUIDE: {
+    introTitle: "零基础 1 分钟看懂：什么是 API Key？安全吗？贵不贵？",
+    introDesc:
+      "API Key 相当于各家大模型官方给你的「计费通行证」。Hachimitex 完全免费且不中转你的密钥——你的 API Key 仅通过系统级加密（macOS 钥匙串 / Windows DPAPI）保存在自己电脑里。因为只按段落翻译，翻译整篇 10 页英文论文通常只需几分钱；Google Gemini 和本地 Ollama 甚至可以免费使用。",
+    providers: [
+      {
+        id: "deepseek",
+        name: "DeepSeek（深度求索）",
+        badge: "最推荐 · 国内直连 · 超便宜",
+        badgeTone: "ok",
+        model: "deepseek-chat",
+        baseUrl: "https://api.deepseek.com/v1",
+        cost: "约 ¥2 / 百万输入 Token（充 ¥10 能翻几百篇论文，单段不到 2 厘钱）",
+        network: "国内直接访问，无需代理",
+        urls: [
+          { label: "DeepSeek API Key 申请页", url: "https://platform.deepseek.com/api_keys" },
+          { label: "DeepSeek 充值页", url: "https://platform.deepseek.com/top_up" },
+        ],
+        steps: [
+          "点击上方「DeepSeek API Key 申请页」，用手机号或微信登录开放平台。",
+          "在左侧菜单点「API keys」→ 点击「创建 API key」，名字随便填（如 Hachimitex），立刻复制生成的 sk-... 密钥（离开页面后无法再次查看）。",
+          "新账号在左侧「充值」页用微信/支付宝充 ¥10 即可（用多少扣多少，不过期）。",
+          "点右下角「去配置 DeepSeek」→ 粘贴 Key → 点「测试连接」提示绿色成功 →「保存配置」。",
+        ],
+        tip: "学术英译中、润色性价比最高；模型名和 Base URL 留空会自动填好 deepseek-chat。",
+      },
+      {
+        id: "gemini",
+        name: "Google Gemini（Google AI Studio）",
+        badge: "有免费额度 · 学术翻译极强",
+        badgeTone: "accent",
+        model: "gemini-2.5-flash",
+        baseUrl: "自动使用官方接口（留空即可）",
+        cost: "Google AI Studio 提供免费使用额度，日常按段翻译基本 0 成本",
+        network: "国内使用通常需要开启代理 / 科学上网",
+        urls: [
+          { label: "Google AI Studio 获取 API Key", url: "https://aistudio.google.com/apikey" },
+          { label: "Gemini 计费与免费额度说明", url: "https://ai.google.dev/pricing" },
+        ],
+        steps: [
+          "开启网络代理后，点击上方「Google AI Studio 获取 API Key」并登录你的 Google 账号。",
+          "点击页面中的「Create API key」（如果提示选择项目，点 Create API key in new project）。",
+          "复制生成的 AIza... 开头密钥。",
+          "点右下角「去配置 Gemini」→ 粘贴 Key → 点「测试连接」→「保存配置」。",
+        ],
+        tip: "默认推荐 gemini-2.5-flash（免费额度高、速度快）；长难句精翻也可以把模型名改为 gemini-2.5-pro。",
+      },
+      {
+        id: "siliconflow",
+        name: "硅基流动 SiliconFlow（国内聚合）",
+        badge: "国内直连 · 新人常有体验金",
+        badgeTone: "muted",
+        model: "Qwen/Qwen2.5-7B-Instruct",
+        baseUrl: "https://api.siliconflow.cn/v1",
+        cost: "国内微信/支付宝充值方便，一个 Key 可同时调用 Qwen2.5 与 DeepSeek 模型",
+        network: "国内直接访问，稳定高速",
+        urls: [
+          { label: "硅基流动 API 密钥页面", url: "https://cloud.siliconflow.cn/account/ak" },
+        ],
+        steps: [
+          "点击上方链接，用手机号注册并登录硅基流动。",
+          "在「API 密钥」页面点击「新建 API 密钥」，复制生成的 sk-...。",
+          "点右下角「去配置硅基流动」粘贴即可（模型也可改填 deepseek-ai/DeepSeek-V3）。",
+        ],
+        tip: "如果 DeepSeek 官网偶发拥堵，硅基流动是很好的国内备用通道。",
+      },
+      {
+        id: "openai",
+        name: "OpenAI / OpenRouter / 第三方中转站",
+        badge: "ChatGPT / Claude / 多模型",
+        badgeTone: "muted",
+        model: "gpt-4o-mini",
+        baseUrl: "官方留空；中转站填其 /v1 地址",
+        cost: "按量付费；OpenRouter 支持用 1 个 Key 切换 GPT / Claude / Gemini",
+        network: "OpenAI 官方需海外网络；国内中转站通常可直连",
+        urls: [
+          { label: "OpenAI API Keys 官方页", url: "https://platform.openai.com/api-keys" },
+          { label: "OpenRouter API Keys（多模型聚合）", url: "https://openrouter.ai/keys" },
+        ],
+        steps: [
+          "在 OpenAI 或 OpenRouter 后台点击「Create new secret key」并复制 sk-...。",
+          "官方 OpenAI 点下方「去配置 OpenAI」粘贴 Key；OpenRouter 请在下拉框选 OpenRouter。",
+          "如果使用学校或第三方中转站，选择「自定义 OpenAI 兼容接口」，把中转站给你的 Base URL（通常以 /v1 结尾）、模型名和 Key 依次填入即可。",
+        ],
+        tip: "注意区分：ChatGPT Plus 网页会员（$20/月）与 OpenAI API 余额是分开计费的。",
+      },
+      {
+        id: "ollama",
+        name: "Ollama 本地模型（完全免费离线）",
+        badge: "0 元免费 · 断网可用 · 绝对隐私",
+        badgeTone: "ok",
+        model: "qwen2.5:7b",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        cost: "完全免费，在自己电脑内存 / Apple Silicon / 显卡上本地运行",
+        network: "下载完模型后可彻底断网使用，论文原文不离开本机",
+        urls: [
+          { label: "Ollama 官方下载（macOS / Windows）", url: "https://ollama.com/download" },
+        ],
+        cliCommand: "ollama pull qwen2.5:7b",
+        steps: [
+          "点击上方「Ollama 官方下载」安装并打开 Ollama（顶部菜单栏/托盘会出现小羊驼图标）。",
+          "打开终端（Mac 终端 / Windows PowerShell），运行下方命令下载 7B 中文/学术模型（约 4.7 GB，只需下一次）。",
+          "不需要任何 API Key！点右下角「去配置 Ollama」→ 点「测试连接」→「保存配置」即可离线翻译。",
+        ],
+        tip: "16GB 内存推荐 qwen2.5:7b 或 deepseek-r1:8b；8GB 内存可改用 qwen2.5:3b。",
+      },
+    ],
+    faq: [
+      {
+        q: "提示 401 Unauthorized / Invalid API Key？",
+        a: "最常见原因是复制 Key 时漏了开头/结尾字符、多了空格，或者选错了服务商（例如把 Gemini 的 AIza... 填在了 DeepSeek 下面）。请确认下拉框与 Key 来源一致后重新粘贴。",
+      },
+      {
+        q: "提示 402 Insufficient Balance / Quota exceeded？",
+        a: "账号余额不足或免费额度暂时用完。DeepSeek / OpenAI 需先充值（DeepSeek 充 ¥10 即可用很久）；Gemini 免费版偶发限流可等几秒重试。",
+      },
+      {
+        q: "一直转圈、连接超时或 Connection error？",
+        a: "Google Gemini / OpenAI / Claude 在国内通常需要开启系统代理（或 TUN 模式）。如果不想折腾代理，建议直接选 DeepSeek 或硅基流动，国内直连最快最稳。",
+      },
+      {
+        q: "配置完怎么开始翻译段落？",
+        a: "保存后回到论文页面，按住 ⌥+点击（Windows 为 Alt+点击）编辑器或高清 PDF 中的任意段落，或者把光标放在段落里按 ⌥T，就会只翻译这一段并完整保护公式与 \\cite{}。",
+      },
+    ],
+  },
 };

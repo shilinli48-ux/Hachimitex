@@ -466,6 +466,10 @@
       </div>
       <div class="modal-body">
         <p class="modal-desc">绑定你自己的大模型 API 或本地 Ollama，每个服务商独立记忆配置，API Key 优先使用系统级加密（macOS 钥匙串 / Windows DPAPI）保存在本机，绝不上传至任何第三方服务器。</p>
+        <div class="api-guide-inline-callout">
+          <span>第一次配置？1 分钟看懂如何申请 <strong>DeepSeek / Gemini / 硅基流动 / Ollama</strong>：</span>
+          <button id="btnOpenApiGuideFromModal" type="button" class="link-btn-accent">查看小白配置教程与官方网址 →</button>
+        </div>
         <div class="form-grid">
           <label>服务提供商
             <select id="llmProvider">
@@ -986,6 +990,7 @@
           </div>
           <div class="btn-row" style="margin-top:12px;">
             <button id="btnSettingsOpenApi" type="button" class="btn btn-tinted">配置大模型 API（BYOK）</button>
+            <button id="btnSettingsOpenApiGuide" type="button" class="btn btn-subtle">API 小白配置教程</button>
             <button id="btnSettingsOpenGit" type="button" class="btn btn-subtle">管理 GitHub 账号与云端库</button>
           </div>
         </div>
@@ -1010,6 +1015,7 @@
           <h3>帮助与 LaTeX 速查手册</h3>
           <div class="segmented" id="helpTabs">
             <button class="seg-btn active" data-helptab="guide">上手与指令</button>
+            <button class="seg-btn" data-helptab="api">API 教程</button>
             <button class="seg-btn" data-helptab="symbols">数学符号</button>
             <button class="seg-btn" data-helptab="syntax">语法模板</button>
             <button class="seg-btn" data-helptab="packages">常用宏包</button>
@@ -1022,7 +1028,7 @@
       </div>
       <div class="modal-body">
         <div class="bib-search-bar" style="margin-bottom:12px;">
-          <input id="helpSearchInput" type="text" placeholder="搜索符号（如 积分 / alpha / 属于）、语法（三线表 / 矩阵）、宏包（booktabs / hyperref）或报错…" />
+          <input id="helpSearchInput" type="text" placeholder="搜索 API 教程（DeepSeek / Gemini / Ollama）、符号（积分 / alpha）、语法（三线表）、宏包或报错…" />
         </div>
         <div id="helpTabBody" class="help-tab-body"></div>
       </div>

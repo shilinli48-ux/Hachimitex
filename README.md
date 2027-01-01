@@ -6,7 +6,7 @@
 
 ## 官网与下载
 
-- **官网下载页**：https://hachimitex.shilinli48.workers.dev
+- **官网下载页**：https://hachimitex.pages.dev
 - **GitHub Releases**：https://github.com/shilinli48-ux/Hachimitex/releases/latest
   - **macOS**：`Hachimitex-macOS.dmg` / `Hachimitex-macOS.zip`
   - **Windows（64 位绿色版）**：`Hachimitex-Windows-x64.zip`（解压后双击 `Hachimitex.exe`）
@@ -20,7 +20,7 @@
 - **学术文献一键加 BibTeX（`⌘K`）**：并行检索 DBLP / Crossref / arXiv / Semantic Scholar，支持 DOI / arXiv 号一键写入 `.bib` 并插入 `\cite{}`。
 - **截图 `⌘V` 粘贴插图 & arXiv 干净投稿包**：截图直接粘贴保存至 `figures/` 并插入 `figure` 环境；一键导出干净 `.zip` 投稿包（自动剥离 `%` 注释并附带 `.bbl`）。
 - **GitHub 一键登录 & 自动私有库同步**：无设备码一键浏览器授权、自动创建私有同步仓库、编译自动保存后台推送、换电脑在「云端论文库」一键克隆打开。
-- **内置交互式 LaTeX 速查手册（`⌘/`）**：76 个可点击插入的数学符号、12 套语法模板、22 个高频学术宏包百科（一键写入导言区）与排错指南。
+- **内置交互式帮助与 LaTeX 速查手册（`⌘/`）**：包含面向小白的 DeepSeek / Google Gemini / 硅基流动 / Ollama API 获取与一键配置教程、76 个可点击插入的数学符号、12 套语法模板、22 个高频学术宏包百科（一键写入导言区）与排错指南。
 
 ## 从源码运行
 
