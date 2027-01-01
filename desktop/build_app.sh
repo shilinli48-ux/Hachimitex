@@ -11,11 +11,22 @@ OLD_BUNDLE="$DIST_DIR/LingoTeX Studio.app"
 mkdir -p "$BIN_DIR" "$DIST_DIR"
 
 echo "[1/4] Compiling native macOS PDFKit renderer (pdfrender)..."
-swiftc -O "$DESKTOP_DIR/pdfrender.swift" \
-  -o "$BIN_DIR/pdfrender" \
-  -framework PDFKit \
-  -framework CoreGraphics \
-  -framework ImageIO
+if [ "${HACHIMITEX_UNIVERSAL:-0}" = "1" ]; then
+  swiftc -O -target arm64-apple-macos13.0 "$DESKTOP_DIR/pdfrender.swift" \
+    -o "$BIN_DIR/pdfrender_arm64" \
+    -framework PDFKit -framework CoreGraphics -framework ImageIO
+  swiftc -O -target x86_64-apple-macos13.0 "$DESKTOP_DIR/pdfrender.swift" \
+    -o "$BIN_DIR/pdfrender_x86_64" \
+    -framework PDFKit -framework CoreGraphics -framework ImageIO
+  lipo -create "$BIN_DIR/pdfrender_arm64" "$BIN_DIR/pdfrender_x86_64" -output "$BIN_DIR/pdfrender"
+  rm -f "$BIN_DIR/pdfrender_arm64" "$BIN_DIR/pdfrender_x86_64"
+else
+  swiftc -O "$DESKTOP_DIR/pdfrender.swift" \
+    -o "$BIN_DIR/pdfrender" \
+    -framework PDFKit \
+    -framework CoreGraphics \
+    -framework ImageIO
+fi
 
 echo "[2/4] Compiling native macOS desktop shell (Hachimitex)..."
 rm -rf "$APP_BUNDLE" "$OLD_BUNDLE"
@@ -23,10 +34,24 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
 mkdir -p "$APP_BUNDLE/Contents/Resources/app"
 
-swiftc -O "$DESKTOP_DIR/main.swift" \
-  -o "$APP_BUNDLE/Contents/MacOS/Hachimitex" \
-  -framework Cocoa \
-  -framework WebKit
+if [ "${HACHIMITEX_UNIVERSAL:-0}" = "1" ]; then
+  swiftc -O -target arm64-apple-macos13.0 "$DESKTOP_DIR/main.swift" \
+    -o "$APP_BUNDLE/Contents/MacOS/Hachimitex_arm64" \
+    -framework Cocoa -framework WebKit
+  swiftc -O -target x86_64-apple-macos13.0 "$DESKTOP_DIR/main.swift" \
+    -o "$APP_BUNDLE/Contents/MacOS/Hachimitex_x86_64" \
+    -framework Cocoa -framework WebKit
+  lipo -create \
+    "$APP_BUNDLE/Contents/MacOS/Hachimitex_arm64" \
+    "$APP_BUNDLE/Contents/MacOS/Hachimitex_x86_64" \
+    -output "$APP_BUNDLE/Contents/MacOS/Hachimitex"
+  rm -f "$APP_BUNDLE/Contents/MacOS/Hachimitex_arm64" "$APP_BUNDLE/Contents/MacOS/Hachimitex_x86_64"
+else
+  swiftc -O "$DESKTOP_DIR/main.swift" \
+    -o "$APP_BUNDLE/Contents/MacOS/Hachimitex" \
+    -framework Cocoa \
+    -framework WebKit
+fi
 
 echo "[3/4] Packaging engine, UI, icon, and PDFKit helper inside .app bundle..."
 cp "$BIN_DIR/pdfrender" "$APP_BUNDLE/Contents/Resources/bin/pdfrender"
@@ -49,9 +74,9 @@ cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
   <key>CFBundleIdentifier</key>
   <string>ai.hachimitex.app</string>
   <key>CFBundleVersion</key>
-  <string>0.3.0</string>
+  <string>0.3.1</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3.0</string>
+  <string>0.3.1</string>
   <key>CFBundleExecutable</key>
   <string>Hachimitex</string>
   <key>CFBundleIconFile</key>

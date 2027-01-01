@@ -16,8 +16,8 @@ permissions:
 
 jobs:
   build-macos:
-    name: Build macOS (.dmg + .zip)
-    runs-on: macos-latest
+    name: Build macOS Universal (.dmg + .zip)
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,11 +27,12 @@ jobs:
           python3 -m compileall -q engine desktop
           /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); print("JS_OK");'
 
-      - name: Build Hachimitex.app
+      - name: Build Universal Hachimitex.app (arm64 + x86_64)
         run: |
           chmod +x desktop/build_app.sh launch.sh
-          ./desktop/build_app.sh
+          HACHIMITEX_UNIVERSAL=1 ./desktop/build_app.sh
           plutil -lint dist/Hachimitex.app/Contents/Info.plist
+          file dist/Hachimitex.app/Contents/MacOS/Hachimitex dist/Hachimitex.app/Contents/Resources/bin/pdfrender
 
       - name: Package macOS .dmg and .zip
         run: |
@@ -109,7 +110,7 @@ jobs:
           本地优先、Apple 极简设计的 AI 原生 LaTeX 论文编译工作台。
 
           ### 下载说明
-          - **macOS (Apple Silicon)**：下载 `Hachimitex-macOS.dmg`（或 `Hachimitex-macOS.zip`），拖入「应用程序」即可运行。
+          - **macOS (Apple Silicon / Intel 通用版)**：下载 `Hachimitex-macOS.dmg`（或 `Hachimitex-macOS.zip`），拖入「应用程序」即可运行。
             > 首次打开如遇 macOS 未签名拦截，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行 `xattr -cr /Applications/Hachimitex.app`。
           - **Windows (64位绿色便携版)**：下载 `Hachimitex-Windows-x64.zip`，解压到任意目录后双击 `Hachimitex.exe` 即可启动（已内置 PyMuPDF 高清分页渲染，无需额外配置）。
 
