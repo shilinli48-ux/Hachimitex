@@ -67,6 +67,37 @@ _build/
 """
 
 
+def find_git_bin() -> Optional[str]:
+    """Find git binary across PATH and standard Windows / macOS install locations."""
+    found = shutil.which("git")
+    if found:
+        return found
+    if sys.platform == "win32":
+        prog = os.environ.get("ProgramFiles", r"C:\Program Files")
+        prog86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        local = os.environ.get("LOCALAPPDATA", "")
+        candidates = [
+            os.path.join(prog, "Git", "cmd", "git.exe"),
+            os.path.join(prog, "Git", "bin", "git.exe"),
+            os.path.join(prog86, "Git", "cmd", "git.exe"),
+            os.path.join(local, "Programs", "Git", "cmd", "git.exe"),
+            os.path.join(str(Path.home()), "scoop", "shims", "git.exe"),
+        ]
+        # Also check GitHub Desktop's bundled git on Windows
+        gh_desk = Path(local) / "GitHubDesktop" if local else None
+        if gh_desk and gh_desk.is_dir():
+            for app_dir in sorted(gh_desk.glob("app-*"), reverse=True):
+                candidates.append(str(app_dir / "resources" / "app" / "git" / "cmd" / "git.exe"))
+        for c in candidates:
+            if c and os.path.isfile(c):
+                return c
+    else:
+        for c in ("/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"):
+            if os.path.isfile(c):
+                return c
+    return None
+
+
 def detect_icloud_drive_dir() -> Optional[Path]:
     """Return ~/Library/Mobile Documents/com~apple~CloudDocs/Hachimitex if iCloud Drive is accessible on macOS."""
     try:
@@ -735,9 +766,9 @@ class WorkspaceStore:
         remote_url: str = "",
         use_github_auth: bool = False,
     ) -> subprocess.CompletedProcess:
-        git_bin = shutil.which("git")
+        git_bin = find_git_bin()
         if not git_bin:
-            raise ValueError("本机未检测到 git 命令，请先安装 Git (git-scm.com)")
+            raise ValueError("本机未检测到 git 命令，请先安装 Git（Windows 可在 PowerShell 运行 winget install Git.Git）")
         token = ""
         if use_github_auth:
             token, _ = self.resolve_github_token()
@@ -774,7 +805,7 @@ class WorkspaceStore:
             raise ValueError("项目不存在")
         proj_dir = Path(str(proj["path"]))
         suggested_repo = sanitize_repo_name(str(proj.get("name") or ""), str(proj.get("id") or ""))
-        git_bin = shutil.which("git")
+        git_bin = find_git_bin()
         if not git_bin:
             return {"git_available": False, "is_repo": False, "suggested_repo_name": suggested_repo}
 
@@ -1056,8 +1087,11 @@ class WorkspaceStore:
         clone_url: str,
         repo_name: str,
         display_name: str = "",
+        owner: str = "",
+        default_branch: str = "",
+        api_base: str = GITHUB_API_BASE,
     ) -> Dict[str, object]:
-        """Clone a GitHub LaTeX repo into the local workspace (authenticated via Keychain token) and register it."""
+        """Clone (or download via GitHub Zipball if git is not installed) a cloud LaTeX repo into the workspace."""
         clean_url = (clone_url or "").strip()
         if not clean_url:
             raise ValueError("缺少仓库 clone_url")
@@ -1078,44 +1112,68 @@ class WorkspaceStore:
             dest_dir = self.projects_dir / f"{slug}-{suffix}"
             suffix += 1
 
-        git_bin = shutil.which("git")
-        if not git_bin:
-            raise ValueError("本机未检测到 git 命令，请先安装 Git (git-scm.com)")
-
         token, _ = self.resolve_github_token()
-        env = build_github_git_env(os.environ, token, remote_url=clean_url)
-        kwargs: Dict[str, object] = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        git_bin = find_git_bin()
+        cloned_via = "git"
 
-        proc = subprocess.run(
-            [git_bin, "clone", clean_url, str(dest_dir)],
-            env=env,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=90,
-            **kwargs,
-        )
-        if proc.returncode != 0:
-            if dest_dir.exists():
-                shutil.rmtree(dest_dir, ignore_errors=True)
-            err = (proc.stderr or proc.stdout).strip()
-            raise ValueError(f"克隆 GitHub 仓库失败：{err[:300]}")
+        if git_bin:
+            env = build_github_git_env(os.environ, token, remote_url=clean_url)
+            kwargs: Dict[str, object] = {}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
-        # Auto-detect main .tex file
+            proc = subprocess.run(
+                [git_bin, "clone", clean_url, str(dest_dir)],
+                env=env,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+                **kwargs,
+            )
+            if proc.returncode != 0:
+                if dest_dir.exists():
+                    shutil.rmtree(dest_dir, ignore_errors=True)
+                err = (proc.stderr or proc.stdout).strip()
+                raise ValueError(f"克隆 GitHub 仓库失败：{err[:300]}")
+        else:
+            # Zero-Git Overleaf-style cloud open via GitHub REST Zipball API!
+            cloned_via = "zipball"
+            inferred_owner = (owner or "").strip()
+            inferred_repo = (repo_name or "").strip()
+            if (not inferred_owner or not inferred_repo) and "github.com/" in clean_url:
+                tail = clean_url.split("github.com/", 1)[1].strip("/")
+                if tail.endswith(".git"):
+                    tail = tail[:-4]
+                parts = tail.split("/", 1)
+                if len(parts) == 2:
+                    inferred_owner = inferred_owner or parts[0]
+                    inferred_repo = inferred_repo or parts[1]
+            if not token or not inferred_owner or not inferred_repo:
+                raise ValueError("本机未检测到 git 命令，请先登录 GitHub 或安装 Git (winget install Git.Git)")
+            client = GitHubClient(token, api_base=api_base)
+            try:
+                client.download_repo_zipball(inferred_owner, inferred_repo, default_branch, dest_dir)
+            except Exception:
+                if dest_dir.exists():
+                    shutil.rmtree(dest_dir, ignore_errors=True)
+                raise
+
+        # Auto-detect main .tex file (root first, then nested subdirs)
         tex_files = sorted(dest_dir.glob("*.tex"))
+        if not tex_files:
+            tex_files = sorted(dest_dir.rglob("*.tex"))
         main_file = "main.tex"
         for tf in tex_files:
             try:
                 if "\\documentclass" in tf.read_text(encoding="utf-8", errors="ignore"):
-                    main_file = tf.name
+                    main_file = str(tf.relative_to(dest_dir)).replace("\\", "/")
                     break
             except OSError:
                 pass
         if not (dest_dir / main_file).exists():
             if tex_files:
-                main_file = tex_files[0].name
+                main_file = str(tex_files[0].relative_to(dest_dir)).replace("\\", "/")
             else:
                 (dest_dir / "main.tex").write_text(
                     "\\documentclass{article}\n\\begin{document}\nHello from Hachimitex.\n\\end{document}\n",
@@ -1125,9 +1183,36 @@ class WorkspaceStore:
         proj_id = f"gh_{slug}_{os.urandom(3).hex()}"
         proj_label = (display_name or repo_name or slug).strip()
         proj = self.register_project(proj_id, proj_label, dest_dir, main_file, "github")
+        msg = (
+            f"已直接从云端打开 {repo_name}（未安装 Git，安装 Git 后可推送修改回云端）"
+            if cloned_via == "zipball"
+            else f"已从云端同步并打开 {repo_name}"
+        )
         return {
             "ok": True,
             "already_exists": False,
+            "cloned_via": cloned_via,
             "project": proj,
-            "message": f"已克隆 {repo_name} 并添加到本地工作区",
+            "message": msg,
         }
+
+    def github_sync_all_local(self) -> Dict[str, object]:
+        """Pull latest commits for every locally registered GitHub-bound project with a clean working tree."""
+        pulled: List[str] = []
+        skipped: List[str] = []
+        for proj in self.list_projects():
+            if not proj.get("exists"):
+                continue
+            pid = str(proj["id"])
+            try:
+                st = self.git_status(pid)
+                if not (st.get("is_repo") and st.get("remote_url")):
+                    continue
+                if int(st.get("dirty_count", 0)) > 0:
+                    skipped.append(f"{proj['name']}（有未提交改动）")
+                    continue
+                self.git_pull(pid)
+                pulled.append(str(proj["name"]))
+            except Exception as exc:
+                skipped.append(f"{proj['name']}（{str(exc)[:40]}）")
+        return {"ok": True, "pulled": pulled, "skipped": skipped}

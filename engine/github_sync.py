@@ -13,16 +13,20 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 GITHUB_TOKEN_KEY = "github_oauth"
@@ -416,12 +420,31 @@ class GitHubClient:
     def _normalize_repo(self, raw: Dict[str, object]) -> Dict[str, object]:
         name = str(raw.get("name") or "")
         desc = str(raw.get("description") or "")
+        language = str(raw.get("language") or "")
         topics_raw = raw.get("topics")
         topics = [str(t).lower() for t in topics_raw] if isinstance(topics_raw, list) else []
-        is_hachi = (
+        desc_low = desc.lower()
+        name_low = name.lower()
+
+        # Exclude the Hachimitex desktop studio source repo itself from being treated as a paper
+        is_app_self_repo = (
+            name_low == "hachimitex"
+            and (
+                "desktop studio" in desc_low
+                or "latex 桌面" in desc_low
+                or "for macos & windows" in desc_low
+            )
+        )
+        is_hachi = (not is_app_self_repo) and (
             HACHIMITEX_TOPIC in topics
-            or name.lower().startswith("hachimitex-")
-            or "hachimitex" in desc.lower()
+            or name_low.startswith("hachimitex-")
+            or "hachimitex" in desc_low
+        )
+        is_latex_repo = (not is_app_self_repo) and (
+            is_hachi
+            or language.lower() == "tex"
+            or any(k in topics for k in ("latex", "tex", "paper", "thesis", "academic"))
+            or any(k in desc_low for k in ("latex", "tex ", "论文", "thesis", "manuscript", "paper"))
         )
         owner_obj = raw.get("owner") if isinstance(raw.get("owner"), dict) else {}
         return {
@@ -431,6 +454,7 @@ class GitHubClient:
             "owner": str(owner_obj.get("login") or ""),
             "private": bool(raw.get("private", True)),
             "description": desc,
+            "language": language,
             "clone_url": str(raw.get("clone_url") or ""),
             "html_url": str(raw.get("html_url") or ""),
             "default_branch": str(raw.get("default_branch") or "main"),
@@ -438,6 +462,8 @@ class GitHubClient:
             "size": int(raw.get("size") or 0),
             "topics": topics,
             "is_hachimitex": is_hachi,
+            "is_latex_repo": is_latex_repo,
+            "is_app_self_repo": is_app_self_repo,
         }
 
     def list_repos(self, per_page: int = 100) -> List[Dict[str, object]]:
@@ -449,9 +475,47 @@ class GitHubClient:
             raise ValueError(f"获取 GitHub 仓库列表失败：{data.get('message') or status}")
         raw_items = data.get("items") if isinstance(data.get("items"), list) else []
         repos = [self._normalize_repo(r) for r in raw_items if isinstance(r, dict)]
-        # Sort Hachimitex paper repos first, preserving recency within each group
-        repos.sort(key=lambda r: (0 if r["is_hachimitex"] else 1, ""), reverse=False)
+        # Sort Hachimitex / LaTeX paper repos first (preserving recency via Python stable sort)
+        repos.sort(
+            key=lambda r: (
+                0 if r["is_hachimitex"] else (1 if r["is_latex_repo"] else (3 if r["is_app_self_repo"] else 2))
+            )
+        )
         return repos
+
+    def download_repo_zipball(self, owner: str, repo: str, ref: str, dest_dir: Path, timeout: int = 60) -> int:
+        """Download & extract a GitHub repo archive via REST API (works even when git is not installed)."""
+        branch_part = f"/{urllib.parse.quote(ref)}" if ref else ""
+        url = f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo)}/zipball{branch_part}"
+        req = urllib.request.Request(url, headers=self._headers(), method="GET")
+        ctx = ssl.create_default_context()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                raw_zip = resp.read()
+        except urllib.error.HTTPError as exc:
+            raise ValueError(f"下载云端仓库压缩包失败（HTTP {exc.code}），请确认网络与仓库访问权限") from exc
+        except urllib.error.URLError as exc:
+            raise ValueError(f"无法连接 GitHub 下载云端项目：{exc.reason}") from exc
+
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        extracted = 0
+        dest_resolved = dest_dir.resolve()
+        with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+            for member in zf.infolist():
+                if member.is_dir():
+                    continue
+                parts = Path(member.filename).parts
+                if len(parts) <= 1:
+                    continue
+                rel_path = Path(*parts[1:])
+                target = (dest_dir / rel_path).resolve()
+                if dest_resolved not in target.parents and target != dest_resolved:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member, "r") as src_f, open(target, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+                extracted += 1
+        return extracted
 
     def _set_topics_best_effort(self, owner: str, name: str) -> None:
         if not owner or not name:

@@ -1407,8 +1407,22 @@ def make_handler(ctx: AppContext):
                 clone_url = str(body.get("clone_url") or "").strip()
                 repo_name = str(body.get("repo_name") or "").strip()
                 display_name = str(body.get("display_name") or repo_name).strip()
-                res = ctx.store.github_clone_repo(clone_url=clone_url, repo_name=repo_name, display_name=display_name)
+                owner = str(body.get("owner") or "").strip()
+                default_branch = str(body.get("default_branch") or "").strip()
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                res = ctx.store.github_clone_repo(
+                    clone_url=clone_url,
+                    repo_name=repo_name,
+                    display_name=display_name,
+                    owner=owner,
+                    default_branch=default_branch,
+                    api_base=api_base,
+                )
                 self._send_json(200, res)
+                return
+
+            if path == "/api/github/sync-all":
+                self._send_json(200, ctx.store.github_sync_all_local())
                 return
 
             if path == "/api/open-url":
