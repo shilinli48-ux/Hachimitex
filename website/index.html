@@ -320,7 +320,7 @@
       </div>
       <h1>写论文，本该如此轻快。</h1>
       <p class="hero-sub">
-        本地优先、Apple 极简设计的 AI 原生 LaTeX 桌面工作台。完整兼容顶会与中文学位模板，自带源码 ↔ PDF 双向跳转、保护公式的单段翻译、文献检索与 GitHub 自动同步。
+        本地优先、Apple 极简设计的 AI 原生 LaTeX 论文工作台（「LaTeX 界的 Cursor」）。内置流式 AI 科研 Agent、防幻觉真文献调研、公式即时预览、红删蓝增审稿对比 PDF 与单私有库跨端同步。
       </p>
 
       <div class="dl-actions" id="dlActions">
@@ -400,34 +400,34 @@ the incremental cost obeys <span class="c-ref">\eqref{eq:latency}</span>:
       </div>
       <div class="bento">
         <article class="card">
-          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none"/><path d="M10 2v2.4M10 15.6V18M2 10h2.4M15.6 10H18"/></svg></div>
-          <h3>高清分页预览与双向跳转</h3>
-          <p>原生 PDFKit / PyMuPDF 高清渲染，按 ⌘J 或 ⌘+点击直达 PDF 高亮位置，双击 PDF 精准跳回源码行。</p>
+          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.6 11.7 7.6 16.7 9.3 11.7 11 10 16 8.3 11 3.3 9.3 8.3 7.6 10 2.6Z"/></svg></div>
+          <h3>AI 科研 Agent（⌘L / ⌘I）</h3>
+          <p>流式对话 + @选区/@当前章节精准省 Token；红删绿增 Diff 补丁卡片一键替换并重编；支持最多 3 轮自动修编译报错自愈与防幻觉真实文献写 Related Work。</p>
         </article>
         <article class="card">
-          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h8M7 3v2M9.5 5c-.7 3.2-2.8 6-6 7.4M5 7.5c1.1 1.8 2.6 3.3 4.5 4.3"/><path d="m11 16.5 2.8-7.2 2.8 7.2M11.9 14.3h3.8"/></svg></div>
-          <h3>按需单段翻译，内置小白 API 教程</h3>
-          <p>按住 ⌥+点击编辑器或 PDF 任意段落自动翻译并严密保护公式与引用；内置 DeepSeek / Gemini / 硅基流动 / Ollama 一键配置教程，零门槛上手。</p>
+          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14M8.5 8v8"/></svg></div>
+          <h3>公式即时预览 + Excel / 截图转代码</h3>
+          <p>光标停在公式上毫秒级离线预览（零 Token）；复制 Excel / 网页表格按 ⌘V 自动生成 booktabs 三线表；拖入公式或实验表截图由多模态模型直接写 LaTeX。</p>
+        </article>
+        <article class="card">
+          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none"/><path d="M10 2v2.4M10 15.6V18M2 10h2.4M15.6 10H18"/></svg></div>
+          <h3>自动编译不跳页 + 副屏 PDF + 双向跳转</h3>
+          <p>停手 1.5 秒自动静默重编并锁住当前页、报错不白屏；支持左右/上下分屏与独立弹出 PDF 副屏窗口，中缝 →/← 箭头与双击实现精准 SyncTeX 双向定位。</p>
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5A2 2 0 0 1 6 2.5h10v14H6a2 2 0 0 0-2 2v-14Z"/><path d="M4 16.5a2 2 0 0 1 2-2h10"/></svg></div>
-          <h3>四源搜论文 + 自动补全</h3>
-          <p>⌘K 并行检索 DBLP / Crossref / arXiv / Semantic Scholar 一键加 BibTeX；编辑时实时语法高亮并自动补全 \cite、\ref 与 76+ 数学符号。</p>
-        </article>
-        <article class="card">
-          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8" r="1.2"/><path d="m3 13.5 4-4 3 3 2.5-2.5 4.5 4.5"/></svg></div>
-          <h3>截图 ⌘V 直接粘贴插图</h3>
-          <p>复制实验图后在 .tex 中按 ⌘V 或拖入图片，自动存入 figures/ 并生成规范 figure 环境，光标自动选中图注直接输入。</p>
+          <h3>四源搜论文 + Zotero + 11 套顶会模板</h3>
+          <p>⌘K 并行检索 DBLP / Crossref / arXiv / S2 并支持本机 Zotero 安全只读同步；内置 NeurIPS / CVPR / IEEE / ACM / Elsevier / 中文硕博 / PPT / Rebuttal 开箱模板。</p>
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M10 2.2a7.8 7.8 0 0 0-2.47 15.2c.39.07.53-.17.53-.38 0-.18-.01-.79-.01-1.44-2.16.47-2.62-.92-2.62-.92-.35-.9-.86-1.14-.86-1.14-.71-.48.05-.47.05-.47.78.06 1.2.8 1.2.8.69 1.2 1.82.85 2.27.65.07-.5.27-.85.49-1.05-1.72-.2-3.54-.86-3.54-3.83 0-.85.3-1.54.8-2.08-.08-.2-.35-.98.08-2.05 0 0 .65-.21 2.14.8a7.4 7.4 0 0 1 3.9 0c1.49-1.01 2.14-.8 2.14-.8.43 1.07.16 1.85.08 2.05.5.54.8 1.23.8 2.08 0 2.98-1.82 3.63-3.55 3.82.28.24.53.72.53 1.45 0 1.05-.01 1.89-.01 2.15 0 .21.14.45.54.38A7.8 7.8 0 0 0 10 2.2Z"/></svg></div>
-          <h3>GitHub 一键登录与自动同步</h3>
-          <p>无设备码浏览器一键授权，自动创建私有同步仓库；编译成功后台静默推送，Mac 与 Windows 切换自动拉取，凭据仅存本机钥匙串 / DPAPI。</p>
+          <h3>GitHub 单一私有空间，零越权扫描</h3>
+          <p>浏览器一键授权后仅读写唯一私有库 hachimitex-workspace（每篇论文一个文件夹），绝不扫描其他代码库；Mac 与 Windows 切换自动同步，支持秒级增量热更新。</p>
         </article>
         <article class="card">
-          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="2"/><path d="M3 7.5h14M8 11.5h4"/></svg></div>
-          <h3>一键导出 arXiv 干净投稿包</h3>
-          <p>自动过滤编译临时文件与 .git，可选安全剥离 .tex 中的 % 注释（保护 \% 与代码块），附带 .bbl 与全部插图直接生成投稿 .zip。</p>
+          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5 16.5 5.2v4.8c0 3.8-2.7 6.4-6.5 7.5-3.8-1.1-6.5-3.7-6.5-7.5V5.2L10 2.5Z"/><path d="m7.2 10 2 2 3.8-3.8"/></svg></div>
+          <h3>审稿 latexdiff PDF + 论文体检 + arXiv 打包</h3>
+          <p>一键生成红删蓝增审稿对比 PDF；投稿前自动体检断链引用、残留 TODO、超宽与低清图片；批注独立存储不污染源码，一键导出干净 arXiv .zip 投稿包。</p>
         </article>
       </div>
     </section>

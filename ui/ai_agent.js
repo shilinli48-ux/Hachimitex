@@ -1,0 +1,1127 @@
+/* Hachimitex "Cursor for LaTeX" Research Agent Frontend Controller
+ * - Right collapsible AI Drawer (⌘L) with live SSE streaming + live Token counter
+ * - Targeted @context pills (@selection / @section / @errors / @bib / @file) to minimize tokens
+ * - Visual Red-Del / Green-Add Diff Patch Cards with fuzzy apply, ⌘Z undo, and Apply & Recompile
+ * - Cursor-style Floating Inline Edit Bar (⌘I)
+ * - Autonomous 3-Round Self-Healing Compile Error Loop
+ * - Anti-Hallucination Grounded Related Work Agent (DBLP/Crossref/arXiv/S2 -> .bib -> verified \cite{})
+ * - Multimodal Image Drag/Paste into AI Drawer -> LaTeX code & Patch Card
+ */
+
+(function () {
+  const App = window.HachimitexApp;
+  if (!App) return;
+
+  const {
+    state,
+    $,
+    api,
+    showToast,
+    escapeHtml,
+    adaptShortcuts,
+    loadFile,
+    saveCurrentFile,
+    runCompile,
+    recordEditorHistory,
+    updateLineNumbers,
+    updateCursorPos,
+    runAnalyze,
+    refreshProjectBibInfo,
+    readBlobAsDataURL,
+    renderBuildResults,
+    getCursorLineCol,
+  } = App;
+
+  const agState = {
+    open: false,
+    mode: "chat", // "chat" | "research"
+    streaming: false,
+    abortCtrl: null,
+    history: [], // [{role, content}]
+    messages: [], // rich UI messages
+    activeContexts: new Set(["section"]),
+    attachedImages: [], // [{id, dataUrl, mime}]
+    sessionUsage: { prompt: 0, completion: 0, total: 0 },
+    inlineEdit: {
+      open: false,
+      start: 0,
+      end: 0,
+      original: "",
+      revised: "",
+      running: false,
+    },
+  };
+
+  /* ---------- Token Estimation & Session Counter ---------- */
+  function estTokens(text) {
+    if (!text) return 0;
+    let cjk = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x4e00 && c <= 0x9fff) cjk++;
+    }
+    const other = text.length - cjk;
+    return Math.max(1, Math.round(cjk * 1.15 + other * 0.28));
+  }
+
+  function addSessionUsage(u) {
+    if (!u) return;
+    agState.sessionUsage.prompt += Number(u.prompt_tokens || 0);
+    agState.sessionUsage.completion += Number(u.completion_tokens || 0);
+    agState.sessionUsage.total += Number(u.total_tokens || 0);
+    const pill = $("aiSessionTokens");
+    if (pill) {
+      const tot = agState.sessionUsage.total;
+      pill.textContent = tot >= 1000 ? `${(tot / 1000).toFixed(1)}k tok` : `${tot} tok`;
+      pill.dataset.tip = `本会话累计消耗：输入 ${agState.sessionUsage.prompt} tok · 输出 ${agState.sessionUsage.completion} tok · 共 ${tot} tok`;
+    }
+  }
+
+  function updateModelChip() {
+    const chip = $("aiModelStatusChip");
+    if (!chip) return;
+    const llm = (state.settings && state.settings.llm) || {};
+    const prov = llm.provider || "demo";
+    if (prov === "demo") {
+      chip.textContent = "离线演示（点右上角✨绑 Key）";
+    } else {
+      chip.textContent = `${prov} · ${llm.model || "default"}`;
+    }
+  }
+
+  /* ---------- Drawer Open / Close (⌘L) ---------- */
+  function setDrawerOpen(open, { focusInput = false } = {}) {
+    agState.open = Boolean(open);
+    document.body.classList.toggle("ai-drawer-open", agState.open);
+    const btn = $("btnToggleAiDrawer");
+    if (btn) btn.classList.toggle("active", agState.open);
+    try {
+      localStorage.setItem("hachimitex_ai_drawer", agState.open ? "1" : "0");
+    } catch {}
+    if (agState.open) {
+      refreshContextState();
+      updateModelChip();
+      if (focusInput && $("aiInput")) setTimeout(() => $("aiInput").focus(), 90);
+    }
+  }
+
+  function toggleDrawer() {
+    setDrawerOpen(!agState.open, { focusInput: !agState.open });
+  }
+
+  function setAgentMode(mode) {
+    agState.mode = mode === "research" ? "research" : "chat";
+    document.querySelectorAll("#aiModeTabs .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.aimode === agState.mode);
+    });
+    const inp = $("aiInput");
+    if (inp) {
+      inp.placeholder =
+        agState.mode === "research"
+          ? "输入研究主题，AI 将先检索 DBLP/arXiv/Crossref 真实论文写入 .bib，再撰写零幻觉 Related Work…"
+          : "问怎么改、让 AI 输出 Diff 补丁，或直接 ⌘V / 拖入公式与表格截图…（Enter 发送）";
+    }
+    if (agState.mode === "research") {
+      agState.activeContexts.add("bib");
+      refreshContextState();
+    }
+  }
+
+  /* ---------- Targeted @Context Pills (Saves Tokens!) ---------- */
+  function getEditorSelectionText() {
+    const ed = $("codeEditor");
+    if (!ed) return "";
+    if (ed.selectionStart === ed.selectionEnd) return "";
+    return ed.value.slice(ed.selectionStart, ed.selectionEnd);
+  }
+
+  function hasCompileErrorsNow() {
+    const src = state.lastBuild && state.lastBuild.source_build;
+    if (!src) return false;
+    return !src.success || !src.has_pdf || ((src.diagnostics || []).some((d) => d.severity === "error"));
+  }
+
+  function refreshContextState() {
+    const sel = getEditorSelectionText();
+    const hasErr = hasCompileErrorsNow();
+    const edVal = ($("codeEditor") && $("codeEditor").value) || "";
+
+    // Smart auto-toggle @选区 when user selects code
+    if (sel.trim().length > 0) {
+      agState.activeContexts.add("selection");
+    } else {
+      agState.activeContexts.delete("selection");
+    }
+
+    document.querySelectorAll("#aiCtxPills .ai-ctx-pill").forEach((pill) => {
+      const k = pill.dataset.ctx;
+      pill.classList.toggle("active", agState.activeContexts.has(k));
+      if (k === "errors") pill.classList.toggle("has-err", hasErr);
+      if (k === "selection") {
+        pill.textContent = sel.trim() ? `@选区(${sel.length}字)` : "@选区";
+      }
+      if (k === "bib") {
+        const cnt = ((state.bibInfo && state.bibInfo.entries) || []).length;
+        pill.textContent = cnt > 0 ? `@refs.bib(${cnt})` : "@refs.bib";
+      }
+    });
+
+    // Estimate compact context token cost right now
+    let est = 0;
+    if (agState.activeContexts.has("selection") && sel.trim()) est += estTokens(sel.slice(0, 5000));
+    if (agState.activeContexts.has("section")) est += Math.min(1400, Math.max(120, Math.round(estTokens(edVal) * 0.25)));
+    if (agState.activeContexts.has("file")) est += estTokens(edVal.slice(0, 14000));
+    if (agState.activeContexts.has("errors") && hasErr) est += 320;
+    if (agState.activeContexts.has("bib")) est += Math.min(900, ((state.bibInfo && state.bibInfo.entries) || []).length * 24);
+    est += agState.attachedImages.length * 280;
+
+    if ($("aiCtxEstTokens")) {
+      $("aiCtxEstTokens").textContent = `~${est} tok`;
+    }
+    updateModelChip();
+  }
+
+  /* ---------- Attached Multimodal Images in AI Drawer ---------- */
+  function renderAttachedImages() {
+    const strip = $("aiImgStrip");
+    if (!strip) return;
+    if (agState.attachedImages.length === 0) {
+      strip.classList.add("hidden");
+      strip.innerHTML = "";
+      refreshContextState();
+      return;
+    }
+    strip.classList.remove("hidden");
+    strip.innerHTML = agState.attachedImages
+      .map(
+        (im) => `
+        <div class="ai-img-chip" data-id="${escapeHtml(im.id)}">
+          <img src="${im.dataUrl}" alt="截图" />
+          <button type="button" data-rm="${escapeHtml(im.id)}" title="移除截图">×</button>
+        </div>`
+      )
+      .join("");
+    strip.querySelectorAll("button[data-rm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        agState.attachedImages = agState.attachedImages.filter((x) => x.id !== btn.dataset.rm);
+        renderAttachedImages();
+      });
+    });
+    refreshContextState();
+  }
+
+  async function addImageFileToComposer(file) {
+    if (!file) return;
+    const dataUrl = await readBlobAsDataURL(file);
+    agState.attachedImages.push({
+      id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      dataUrl,
+      mime: file.type || "image/png",
+    });
+    if (agState.attachedImages.length > 4) agState.attachedImages = agState.attachedImages.slice(-4);
+    renderAttachedImages();
+    if (!agState.open) setDrawerOpen(true, { focusInput: true });
+    showToast("已附带截图到 AI 抽屉，直接发消息即可生成 LaTeX 代码", 2200);
+  }
+
+  /* ---------- Rich Message Rendering + Visual Diff Patch Cards ---------- */
+  function renderDiffRowsHtml(diffObj) {
+    if (!diffObj || !diffObj.hunks || diffObj.hunks.length === 0) {
+      return `<div class="muted-hint" style="padding:8px;">（无行级差异）</div>`;
+    }
+    return diffObj.hunks
+      .map((h) =>
+        (h.rows || [])
+          .map((r) => {
+            const cls = r.kind === "eq" ? "ctx" : r.kind;
+            const sign = r.kind === "del" ? "-" : r.kind === "add" ? "+" : " ";
+            return `<div class="diff-line ${escapeHtml(cls)}"><span class="diff-line-sign">${sign}</span><span>${escapeHtml(r.text || "")}</span></div>`;
+          })
+          .join("")
+      )
+      .join("");
+  }
+
+  function renderProseMarkdown(rawText) {
+    // Strip completed or in-progress <hachimitex_patch> blocks so raw XML tags never clutter prose
+    let cleaned = String(rawText || "").replace(/<hachimitex_patch[\s\S]*?<\/hachimitex_patch>/gi, "");
+    const openIdx = cleaned.search(/<hachimitex_patch/i);
+    if (openIdx !== -1) {
+      cleaned = cleaned.slice(0, openIdx).trimEnd() + "\n\n*正在生成代码修改补丁…*";
+    }
+    cleaned = cleaned.trim();
+    if (!cleaned) return "";
+
+    // Split fenced code blocks first
+    const parts = cleaned.split(/(```[\w-]*\n[\s\S]*?```)/g);
+    return parts
+      .map((seg) => {
+        if (seg.startsWith("```") && seg.endsWith("```")) {
+          const body = seg.replace(/^```[\w-]*\n?/, "").replace(/\n?```$/, "");
+          return `<pre class="ai-code-block">${escapeHtml(body)}</pre>`;
+        }
+        // Render math cleanly with HachimitexMath, plus lightweight bold & inline code
+        let html =
+          window.HachimitexMath && typeof window.HachimitexMath.renderLatexProse === "function"
+            ? window.HachimitexMath.renderLatexProse(seg)
+            : escapeHtml(seg).replace(/\n/g, "<br>");
+        html = html
+          .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+          .replace(/`([^`\n]+)`/g, "<code>$1</code>");
+        return html;
+      })
+      .join("");
+  }
+
+  function applyPatchLocallyInEditor(search, replace) {
+    const ed = $("codeEditor");
+    if (!ed) return { ok: false, reason: "编辑器未就绪" };
+    const orig = ed.value;
+
+    // Pure insertion: insert at current cursor position or before \end{document}
+    if (!String(search || "").trim()) {
+      const pos = ed.selectionEnd;
+      const snippet = (orig && pos > 0 && orig[pos - 1] !== "\n" ? "\n" : "") + replace + "\n";
+      recordEditorHistory({ force: true, kind: "pre_ai_patch" });
+      ed.value = orig.slice(0, pos) + snippet + orig.slice(pos);
+      const endPos = pos + snippet.length;
+      ed.focus();
+      ed.setSelectionRange(pos, endPos);
+      state.dirty = true;
+      $("saveStatus").textContent = "未保存";
+      recordEditorHistory({ force: true, kind: "ai_patch" });
+      updateLineNumbers();
+      updateCursorPos();
+      runAnalyze();
+      return { ok: true, mode: "inserted_at_cursor" };
+    }
+
+    // 1. Exact match
+    let idx = orig.indexOf(search);
+    if (idx !== -1) {
+      recordEditorHistory({ force: true, kind: "pre_ai_patch" });
+      ed.value = orig.slice(0, idx) + replace + orig.slice(idx + search.length);
+      ed.focus();
+      ed.setSelectionRange(idx, idx + replace.length);
+      state.dirty = true;
+      $("saveStatus").textContent = "未保存";
+      recordEditorHistory({ force: true, kind: "ai_patch" });
+      updateLineNumbers();
+      updateCursorPos();
+      runAnalyze();
+      return { ok: true, mode: "exact" };
+    }
+
+    // 2. Line-trimmed fuzzy match
+    const srcLines = orig.replace(/\r\n/g, "\n").split("\n");
+    const sLines = search.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
+    if (sLines.length > 0) {
+      for (let i = 0; i < srcLines.length; i++) {
+        if (srcLines[i].trim() !== sLines[0]) continue;
+        let j = i;
+        let k = 0;
+        while (j < srcLines.length && k < sLines.length) {
+          if (!srcLines[j].trim()) {
+            j++;
+            continue;
+          }
+          if (srcLines[j].trim() === sLines[k]) {
+            k++;
+            j++;
+          } else {
+            break;
+          }
+        }
+        if (k === sLines.length) {
+          const repLines = replace.replace(/\r\n/g, "\n").split("\n");
+          const nextLines = [...srcLines.slice(0, i), ...repLines, ...srcLines.slice(j)];
+          recordEditorHistory({ force: true, kind: "pre_ai_patch" });
+          ed.value = nextLines.join("\n");
+          state.dirty = true;
+          $("saveStatus").textContent = "未保存";
+          recordEditorHistory({ force: true, kind: "ai_patch" });
+          updateLineNumbers();
+          updateCursorPos();
+          runAnalyze();
+          return { ok: true, mode: "fuzzy" };
+        }
+      }
+    }
+    return { ok: false, reason: "当前文件中未找到待替换原文（可能已修改），可点击「复制」手动粘贴" };
+  }
+
+  async function applySinglePatch(patch, { recompile = false } = {}) {
+    if (!state.currentProject || !patch) return false;
+    const targetFile = patch.file || state.currentFile;
+    let appliedOk = false;
+
+    if (targetFile === state.currentFile) {
+      const r = applyPatchLocallyInEditor(patch.search, patch.replace);
+      if (!r.ok) {
+        showToast(`⚠️ ${r.reason}`, 3800);
+        return false;
+      }
+      appliedOk = true;
+      await saveCurrentFile(true);
+    } else {
+      try {
+        await api("POST", "/api/ai/agent/apply-patch", {
+          project_id: state.currentProject.id,
+          file: targetFile,
+          search: patch.search,
+          replace: patch.replace,
+        });
+        appliedOk = true;
+      } catch (err) {
+        showToast(`应用补丁到 ${targetFile} 失败：${err.message}`, 4000);
+        return false;
+      }
+    }
+
+    if (appliedOk) {
+      patch._applied = true;
+      renderMessages();
+      showToast(adaptShortcuts(`✅ 已应用修改到 ${targetFile}（按 ⌘Z 可随时撤回）`), 2800);
+      if (recompile) {
+        await runCompile();
+      }
+    }
+    return appliedOk;
+  }
+
+  function renderWelcomeView() {
+    const container = $("aiMessages");
+    if (!container) return;
+    container.innerHTML = `
+      <div class="ai-welcome">
+        <div class="ai-welcome-title">✦ Hachimitex 科研 Agent</div>
+        <div class="ai-welcome-sub">
+          专为 LaTeX 打造的 Cursor 式科研助手：支持 <strong>@精准引用上下文</strong> 省 Token、输出 <strong>红删绿增 Diff 卡片</strong> 一键替换并重编、<strong>防幻觉真文献调研</strong> 写 Related Work，以及 <strong>最多 3 轮编译自愈闭环</strong>。
+        </div>
+        <div class="ai-starter-list">
+          <button type="button" class="ai-starter-btn" data-starter="polish">✨ 润色当前章节学术表达，并输出 Diff 补丁</button>
+          <button type="button" class="ai-starter-btn" data-starter="research">🔍 检索真实顶会/arXiv 论文写入 .bib，撰写防幻觉 Related Work</button>
+          <button type="button" class="ai-starter-btn" data-starter="autofix">🛠️ 自动诊断并修复当前编译报错（最多 3 轮自愈）</button>
+          <button type="button" class="ai-starter-btn" data-starter="table">▦ 把下方实验指标整理成标准 booktabs 三线表补丁</button>
+        </div>
+      </div>
+    `;
+    container.querySelectorAll(".ai-starter-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        const s = b.dataset.starter;
+        if (s === "autofix") {
+          runAutofixLoop();
+        } else if (s === "research") {
+          setAgentMode("research");
+          if ($("aiInput")) {
+            $("aiInput").value = "请结合当前论文主题检索 5 篇代表性真实论文写入 .bib，并撰写一段严谨的 Related Work 补丁";
+            $("aiInput").focus();
+          }
+        } else if (s === "polish") {
+          setAgentMode("chat");
+          sendAgentMessage("请帮我优化当前章节的学术表达与逻辑衔接，保留所有公式和引用，并给出可直接替换的 Diff 补丁。");
+        } else if (s === "table") {
+          setAgentMode("chat");
+          if ($("aiInput")) {
+            $("aiInput").value = "帮我把下面的实验数据整理成 IEEE/NeurIPS 风格的 booktabs 三线表并标粗最优值：\n";
+            $("aiInput").focus();
+          }
+        }
+      });
+    });
+  }
+
+  function renderMessages() {
+    const container = $("aiMessages");
+    if (!container) return;
+    if (agState.messages.length === 0) {
+      renderWelcomeView();
+      return;
+    }
+
+    container.innerHTML = agState.messages
+      .map((m, mIdx) => {
+        if (m.role === "user") {
+          const imgsHtml = (m.images || []).length
+            ? `<div class="ai-msg-imgs">${m.images.map((im) => `<img src="${im.dataUrl}" alt="附图"/>`).join("")}</div>`
+            : "";
+          const ctxNote = (m.contexts || []).length
+            ? `<div class="ai-msg-meta">${m.contexts.map((c) => `<span>@${escapeHtml(c)}</span>`).join("")}</div>`
+            : "";
+          return `<div class="ai-msg user">
+            ${ctxNote}
+            <div class="ai-msg-bubble">${imgsHtml}${escapeHtml(m.content).replace(/\n/g, "<br>")}</div>
+          </div>`;
+        }
+
+        // Assistant message (supports live streaming, tool/paper cards, hallucination guard, diff patch cards)
+        let toolsHtml = "";
+        for (const t of m.tools || []) {
+          const papersHtml = (t.papers || []).length
+            ? `<details open><summary style="cursor:pointer;color:var(--primary);font-size:11px;">查看已核验并写入 .bib 的 ${t.papers.length} 篇真实论文</summary>
+                <div style="display:flex;flex-direction:column;gap:4px;margin-top:5px;">
+                  ${t.papers
+                    .map(
+                      (p) => `<div class="ai-verified-paper">
+                        <span class="ai-verified-key">@${escapeHtml(p.cite_key || "")}</span>
+                        <span> (${escapeHtml(p.year || "—")}${p.venue ? " · " + escapeHtml(p.venue) : ""})</span><br>
+                        <strong>${p.url ? `<a href="${escapeHtml(p.url)}" target="_blank" rel="noopener" style="color:inherit;">${escapeHtml(p.title || "")} ↗</a>` : escapeHtml(p.title || "")}</strong>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+              </details>`
+            : "";
+          toolsHtml += `<div class="ai-tool-card">
+            <div class="ai-tool-head">
+              <span>${t.done ? "✅" : "⏳"} ${escapeHtml(t.title || "")}</span>
+            </div>
+            ${papersHtml}
+          </div>`;
+        }
+
+        const guardHtml =
+          m.strippedCites && m.strippedCites.length
+            ? `<div class="ai-hallucination-guard">🛡️ 防幻觉门禁已拦截并移除未在 .bib 中核验的引用：<code>${escapeHtml(m.strippedCites.join(", "))}</code></div>`
+            : "";
+
+        const proseHtml = renderProseMarkdown(m.content);
+        const cursorCls = m.streaming ? "ai-stream-cursor" : "";
+
+        const patches = m.patches || [];
+        let patchesHtml = "";
+        if (patches.length > 0) {
+          if (patches.length >= 2 && !m.isAutofix) {
+            patchesHtml += `<div class="ai-batch-apply-bar">
+              <span>共生成 ${patches.length} 处修改补丁</span>
+              <button type="button" class="btn btn-xs btn-primary btn-apply-all-patches" data-midx="${mIdx}">全部应用并重编</button>
+            </div>`;
+          }
+          patchesHtml += patches
+            .map(
+              (p, pIdx) => `
+              <div class="ai-patch-card ${p._applied ? "applied" : ""}">
+                <div class="ai-patch-head">
+                  <span class="ai-patch-reason" title="${escapeHtml(p.reason || "")}">${escapeHtml(p.reason || "代码修改补丁")}</span>
+                  <span class="badge ${p._applied ? "badge-ok" : "badge-muted"}">${p._applied ? "✓ 已应用" : escapeHtml(p.file || state.currentFile)}</span>
+                </div>
+                <div class="ai-patch-diff">${renderDiffRowsHtml(p.diff)}</div>
+                ${
+                  m.isAutofix
+                    ? ""
+                    : `<div class="ai-patch-actions">
+                        <button type="button" class="btn btn-xs btn-subtle btn-copy-patch" data-midx="${mIdx}" data-pidx="${pIdx}">复制代码</button>
+                        <div style="display:flex;gap:5px;">
+                          <button type="button" class="btn btn-xs btn-tinted btn-apply-patch" data-midx="${mIdx}" data-pidx="${pIdx}" ${p._applied ? "disabled" : ""}>${p._applied ? "已替换" : "应用替换"}</button>
+                          <button type="button" class="btn btn-xs btn-primary btn-apply-patch-compile" data-midx="${mIdx}" data-pidx="${pIdx}">应用并重编</button>
+                        </div>
+                      </div>`
+                }
+              </div>`
+            )
+            .join("");
+        }
+
+        const usageHtml = m.usage
+          ? `<div class="ai-msg-meta">
+              <span>${escapeHtml(m.usage.mode || "AI")}</span>
+              <span>· ↑${m.usage.prompt_tokens || 0} / ↓${m.usage.completion_tokens || 0} tok</span>
+              ${m.usage.elapsed_ms ? `<span>· ${(m.usage.elapsed_ms / 1000).toFixed(1)}s</span>` : ""}
+            </div>`
+          : "";
+
+        return `<div class="ai-msg assistant">
+          ${toolsHtml}
+          ${guardHtml}
+          ${proseHtml || m.streaming ? `<div class="ai-msg-bubble ${cursorCls}">${proseHtml || "正在思考…"}</div>` : ""}
+          ${patchesHtml}
+          ${usageHtml}
+        </div>`;
+      })
+      .join("");
+
+    // Bind patch buttons
+    container.querySelectorAll(".btn-apply-patch").forEach((b) => {
+      b.addEventListener("click", () => {
+        const msg = agState.messages[Number(b.dataset.midx)];
+        const patch = msg && msg.patches && msg.patches[Number(b.dataset.pidx)];
+        applySinglePatch(patch, { recompile: false });
+      });
+    });
+    container.querySelectorAll(".btn-apply-patch-compile").forEach((b) => {
+      b.addEventListener("click", () => {
+        const msg = agState.messages[Number(b.dataset.midx)];
+        const patch = msg && msg.patches && msg.patches[Number(b.dataset.pidx)];
+        applySinglePatch(patch, { recompile: true });
+      });
+    });
+    container.querySelectorAll(".btn-copy-patch").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const msg = agState.messages[Number(b.dataset.midx)];
+        const patch = msg && msg.patches && msg.patches[Number(b.dataset.pidx)];
+        if (!patch) return;
+        try {
+          await navigator.clipboard.writeText(patch.replace || "");
+          showToast("已复制替换代码");
+        } catch {}
+      });
+    });
+    container.querySelectorAll(".btn-apply-all-patches").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const msg = agState.messages[Number(b.dataset.midx)];
+        if (!msg || !msg.patches) return;
+        let okCnt = 0;
+        for (const p of msg.patches) {
+          if (!p._applied) {
+            const ok = await applySinglePatch(p, { recompile: false });
+            if (ok) okCnt++;
+          }
+        }
+        if (okCnt > 0) await runCompile();
+      });
+    });
+
+    container.scrollTop = container.scrollHeight;
+  }
+
+  /* ---------- Fetch SSE Stream Reader ---------- */
+  async function consumeSsePost(url, body, onEvent, signal) {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (j && j.error) msg = j.error;
+      } catch {}
+      throw new Error(msg);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let curEvent = "message";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || "";
+      for (const rawLine of lines) {
+        if (rawLine.startsWith("event:")) {
+          curEvent = rawLine.slice(6).trim();
+        } else if (rawLine.startsWith("data:")) {
+          const dataStr = rawLine.slice(5).trim();
+          try {
+            onEvent(curEvent, JSON.parse(dataStr));
+          } catch {
+            onEvent(curEvent, { raw: dataStr });
+          }
+        } else if (rawLine === "") {
+          curEvent = "message";
+        }
+      }
+    }
+  }
+
+  /* ---------- Send Streaming Agent Turn ---------- */
+  function setSendBtnStreaming(streaming) {
+    agState.streaming = streaming;
+    const btn = $("btnAiSend");
+    if (!btn) return;
+    btn.textContent = streaming ? "停止" : "发送";
+    btn.className = streaming ? "btn btn-xs btn-subtle" : "btn btn-xs btn-primary";
+  }
+
+  async function sendAgentMessage(overridePrompt = null) {
+    if (agState.streaming) {
+      if (agState.abortCtrl) agState.abortCtrl.abort();
+      return;
+    }
+    const inp = $("aiInput");
+    const text = (overridePrompt !== null ? overridePrompt : (inp ? inp.value : "")).trim();
+    const imgs = agState.attachedImages.slice();
+    if (!text && imgs.length === 0) return;
+    const finalPrompt = text || "请识别这张图片中的数学公式或实验表格，并输出可直接编译的 LaTeX 代码补丁。";
+
+    if (overridePrompt === null && inp) inp.value = "";
+    agState.attachedImages = [];
+    renderAttachedImages();
+
+    // Auto-detect @mentions typed directly in the prompt
+    if (/@选区|@当前选区/.test(finalPrompt)) agState.activeContexts.add("selection");
+    if (/@章节|@当前章节/.test(finalPrompt)) agState.activeContexts.add("section");
+    if (/@报错|@编译报错/.test(finalPrompt)) agState.activeContexts.add("errors");
+    if (/@bib|@refs\.bib/i.test(finalPrompt)) agState.activeContexts.add("bib");
+    if (/@全文|@当前文件/.test(finalPrompt)) agState.activeContexts.add("file");
+
+    const usedContexts = Array.from(agState.activeContexts);
+    const uiUserMsg = { role: "user", content: finalPrompt, images: imgs, contexts: usedContexts };
+    agState.messages.push(uiUserMsg);
+    agState.history.push({ role: "user", content: finalPrompt });
+
+    const assistantMsg = {
+      role: "assistant",
+      content: "",
+      streaming: true,
+      tools: [],
+      patches: [],
+      strippedCites: [],
+      usage: null,
+    };
+    agState.messages.push(assistantMsg);
+    renderMessages();
+
+    setSendBtnStreaming(true);
+    agState.abortCtrl = new AbortController();
+
+    const { line } = getCursorLineCol();
+    const srcBuild = state.lastBuild && state.lastBuild.source_build;
+    const payload = {
+      project_id: state.currentProject ? state.currentProject.id : "",
+      current_file: state.currentFile,
+      source: ($("codeEditor") && $("codeEditor").value) || "",
+      cursor_line: line,
+      selection: getEditorSelectionText(),
+      messages: agState.history.slice(-10),
+      contexts: usedContexts,
+      mode: agState.mode,
+      compile_errors: (srcBuild && srcBuild.diagnostics) || [],
+      raw_log: state.lastCompileLog || "",
+      images: imgs.map((im) => ({ data_base64: im.dataUrl, mime_type: im.mime })),
+    };
+
+    try {
+      await consumeSsePost(
+        "/api/ai/agent/stream",
+        payload,
+        (event, data) => {
+          if (event === "tool_start") {
+            assistantMsg.tools.push({ tool: data.tool, title: data.title, done: false, papers: [] });
+            renderMessages();
+          } else if (event === "tool_done") {
+            const lastTool = assistantMsg.tools[assistantMsg.tools.length - 1];
+            if (lastTool) {
+              lastTool.done = true;
+              lastTool.title = data.title || lastTool.title;
+              lastTool.papers = data.papers || [];
+            } else {
+              assistantMsg.tools.push({ tool: data.tool, title: data.title, done: true, papers: data.papers || [] });
+            }
+            if ((data.papers || []).length > 0) {
+              refreshProjectBibInfo().catch(() => {});
+            }
+            renderMessages();
+          } else if (event === "delta") {
+            assistantMsg.content += data.text || "";
+            renderMessages();
+          } else if (event === "usage") {
+            assistantMsg.usage = data;
+            addSessionUsage(data);
+            renderMessages();
+          } else if (event === "done") {
+            assistantMsg.streaming = false;
+            assistantMsg.patches = data.patches || [];
+            assistantMsg.strippedCites = data.hallucinated_keys_stripped || [];
+            if (data.usage && !assistantMsg.usage) {
+              assistantMsg.usage = data.usage;
+              addSessionUsage(data.usage);
+            }
+            agState.history.push({ role: "assistant", content: assistantMsg.content });
+            renderMessages();
+          } else if (event === "error") {
+            assistantMsg.streaming = false;
+            assistantMsg.content += `\n\n⚠️ ${data.error || "请求失败"}`;
+            renderMessages();
+          }
+        },
+        agState.abortCtrl.signal
+      );
+    } catch (err) {
+      assistantMsg.streaming = false;
+      if (err.name === "AbortError") {
+        assistantMsg.content += "\n\n*（已停止生成）*";
+      } else {
+        assistantMsg.content += `\n\n❌ 请求失败：${err.message}`;
+      }
+      renderMessages();
+    } finally {
+      assistantMsg.streaming = false;
+      setSendBtnStreaming(false);
+      agState.abortCtrl = null;
+      renderMessages();
+    }
+  }
+
+  /* ---------- Autonomous 3-Round Self-Healing Compile Error Loop ---------- */
+  async function runAutofixLoop() {
+    if (!state.currentProject) return showToast("请先打开一个项目");
+    if (agState.streaming) return showToast("当前有 AI 任务正在运行，请稍候");
+    if (!agState.open) setDrawerOpen(true);
+    if (state.dirty) await saveCurrentFile(true);
+
+    agState.messages.push({
+      role: "user",
+      content: "🛠️ 启动自动修编译报错闭环（最多 3 轮：读日志 → 补宏包/修源码 → 自动重编验证）",
+      contexts: ["errors"],
+    });
+    const botMsg = {
+      role: "assistant",
+      content: "",
+      streaming: true,
+      isAutofix: true,
+      tools: [{ tool: "autofix", title: "正在初始化自愈闭环…", done: false, papers: [] }],
+      patches: [],
+      usage: null,
+    };
+    agState.messages.push(botMsg);
+    renderMessages();
+
+    setSendBtnStreaming(true);
+    agState.abortCtrl = new AbortController();
+
+    try {
+      await consumeSsePost(
+        "/api/ai/agent/autofix-loop",
+        {
+          project_id: state.currentProject.id,
+          main_file: state.currentProject.main_file,
+          current_file: state.currentFile,
+          source: ($("codeEditor") && $("codeEditor").value) || "",
+          engine: ($("engineSelect") && $("engineSelect").value) || "auto",
+          max_rounds: 3,
+        },
+        async (event, data) => {
+          const toolCard = botMsg.tools[0];
+          if (event === "status" || event === "round_start") {
+            if (toolCard) toolCard.title = data.message || toolCard.title;
+            renderMessages();
+          } else if (event === "patch_applied") {
+            botMsg.patches.push({ ...data, _applied: true });
+            renderMessages();
+          } else if (event === "done") {
+            botMsg.streaming = false;
+            if (toolCard) {
+              toolCard.done = true;
+              toolCard.title = data.message || "自动修复流程结束";
+            }
+            botMsg.content = data.message || "";
+            if (data.usage) {
+              botMsg.usage = data.usage;
+              addSessionUsage(data.usage);
+            }
+            // Reload main_file into editor with ⌘Z undo preserved if it changed!
+            if (
+              typeof data.updated_source === "string" &&
+              state.currentProject &&
+              state.currentFile === state.currentProject.main_file &&
+              $("codeEditor").value !== data.updated_source
+            ) {
+              recordEditorHistory({ force: true, kind: "pre_autofix_loop" });
+              $("codeEditor").value = data.updated_source;
+              state.dirty = false;
+              $("saveStatus").textContent = "已保存";
+              recordEditorHistory({ force: true, kind: "autofix_loop" });
+              updateLineNumbers();
+              runAnalyze();
+            }
+            // Immediately display freshly compiled PDF!
+            if (data.source_build) {
+              state.lastBuild = { source_build: data.source_build, target_build: null, translation: null };
+              state.buildStamp = Date.now();
+              renderBuildResults(state.lastBuild);
+            }
+            renderMessages();
+            showToast(data.fixed ? "✅ AI 自动修报错成功，PDF 已更新！" : "已完成最多 3 轮自愈尝试，请查看抽屉详情", 3600);
+          } else if (event === "error") {
+            botMsg.streaming = false;
+            if (toolCard) toolCard.title = `❌ ${data.error}`;
+            botMsg.content = `❌ 自动修复中止：${data.error}`;
+            renderMessages();
+          }
+        },
+        agState.abortCtrl.signal
+      );
+    } catch (err) {
+      botMsg.streaming = false;
+      botMsg.content = err.name === "AbortError" ? "已中止自动修复。" : `❌ 自动修复失败：${err.message}`;
+      renderMessages();
+    } finally {
+      botMsg.streaming = false;
+      setSendBtnStreaming(false);
+      agState.abortCtrl = null;
+      renderMessages();
+    }
+  }
+
+  /* ---------- Cursor-Style Floating Inline Edit Bar (⌘I) ---------- */
+  function openInlineEdit() {
+    if (!state.currentFile.endsWith(".tex")) {
+      showToast("请先打开一个 .tex 文件后再使用行内改写（⌘I）");
+      return;
+    }
+    const ed = $("codeEditor");
+    const bar = $("inlineEditBar");
+    if (!ed || !bar) return;
+
+    let s = ed.selectionStart;
+    let e = ed.selectionEnd;
+    // If nothing selected, auto-select the current non-empty line!
+    if (s === e) {
+      const val = ed.value;
+      const lineStart = val.lastIndexOf("\n", Math.max(0, s - 1)) + 1;
+      let lineEnd = val.indexOf("\n", s);
+      if (lineEnd === -1) lineEnd = val.length;
+      s = lineStart;
+      e = lineEnd;
+      ed.setSelectionRange(s, e);
+    }
+    const selText = ed.value.slice(s, e);
+    if (!selText.trim()) {
+      showToast("当前行为空，请先选中一段 LaTeX 文本或公式再按 ⌘I");
+      return;
+    }
+
+    const startLine = ed.value.slice(0, s).split("\n").length;
+    const endLine = ed.value.slice(0, e).split("\n").length;
+    agState.inlineEdit = { open: true, start: s, end: e, original: selText, revised: "", running: false };
+
+    $("inlineEditMeta").textContent = startLine === endLine ? `L${startLine} · ${selText.length}字` : `L${startLine}–${endLine} · ${selText.length}字`;
+    $("inlineEditTokBadge").classList.add("hidden");
+    $("inlineEditStatus").classList.add("hidden");
+    $("inlineEditDiffBox").classList.add("hidden");
+    $("inlineEditActions").classList.add("hidden");
+    $("inlineEditInput").value = "";
+    bar.classList.remove("hidden");
+    setTimeout(() => $("inlineEditInput").focus(), 40);
+  }
+
+  function closeInlineEdit() {
+    agState.inlineEdit.open = false;
+    if ($("inlineEditBar")) $("inlineEditBar").classList.add("hidden");
+  }
+
+  async function executeInlineEdit(overrideInst = null) {
+    if (agState.inlineEdit.running) return;
+    const inst = (overrideInst !== null ? overrideInst : $("inlineEditInput").value).trim();
+    if (!inst) return showToast("请输入想让 AI 怎么改的指令");
+    if (overrideInst !== null) $("inlineEditInput").value = inst;
+
+    agState.inlineEdit.running = true;
+    $("btnRunInlineEdit").disabled = true;
+    $("btnRunInlineEdit").textContent = "生成中…";
+    $("inlineEditStatus").textContent = "正在生成精准改写并计算红删绿增 Diff…";
+    $("inlineEditStatus").classList.remove("hidden");
+    $("inlineEditDiffBox").classList.add("hidden");
+    $("inlineEditActions").classList.add("hidden");
+
+    const ed = $("codeEditor");
+    const s = agState.inlineEdit.start;
+    const e = agState.inlineEdit.end;
+    const surrounding = ed ? ed.value.slice(Math.max(0, s - 600), Math.min(ed.value.length, e + 600)) : "";
+
+    try {
+      const res = await api("POST", "/api/ai/inline-edit", {
+        current_file: state.currentFile,
+        selection: agState.inlineEdit.original,
+        instruction: inst,
+        surrounding_context: surrounding,
+      });
+      agState.inlineEdit.revised = res.revised || agState.inlineEdit.original;
+      if (res.usage) {
+        addSessionUsage(res.usage);
+        $("inlineEditTokBadge").textContent = `${res.usage.total_tokens || 0} tok · ${res.elapsed_ms || 0}ms`;
+        $("inlineEditTokBadge").classList.remove("hidden");
+      }
+      $("inlineEditStatus").classList.add("hidden");
+      $("inlineEditDiffBox").innerHTML = renderDiffRowsHtml(res.diff);
+      $("inlineEditDiffBox").classList.remove("hidden");
+      $("inlineEditActions").classList.remove("hidden");
+    } catch (err) {
+      $("inlineEditStatus").textContent = `❌ 行内改写失败：${err.message}`;
+    } finally {
+      agState.inlineEdit.running = false;
+      $("btnRunInlineEdit").disabled = false;
+      $("btnRunInlineEdit").textContent = "生成 Diff";
+    }
+  }
+
+  async function acceptInlineEdit({ recompile = false } = {}) {
+    const ie = agState.inlineEdit;
+    const ed = $("codeEditor");
+    if (!ie.open || !ed || !ie.revised) return;
+    recordEditorHistory({ force: true, kind: "pre_inline_edit" });
+    ed.value = ed.value.slice(0, ie.start) + ie.revised + ed.value.slice(ie.end);
+    ed.focus();
+    ed.setSelectionRange(ie.start, ie.start + ie.revised.length);
+    state.dirty = true;
+    $("saveStatus").textContent = "未保存";
+    recordEditorHistory({ force: true, kind: "inline_edit" });
+    updateLineNumbers();
+    updateCursorPos();
+    runAnalyze();
+    closeInlineEdit();
+    showToast(adaptShortcuts("✅ 已接受行内改写（按 ⌘Z 可随时撤回）"), 2600);
+    if (recompile) {
+      await saveCurrentFile(true);
+      await runCompile();
+    }
+  }
+
+  /* ---------- Event Wiring ---------- */
+  function bindAgentEvents() {
+    if ($("btnToggleAiDrawer")) $("btnToggleAiDrawer").addEventListener("click", toggleDrawer);
+    if ($("btnCloseAiDrawer")) $("btnCloseAiDrawer").addEventListener("click", () => setDrawerOpen(false));
+    if ($("btnAiClearChat")) {
+      $("btnAiClearChat").addEventListener("click", () => {
+        if (agState.streaming && agState.abortCtrl) agState.abortCtrl.abort();
+        agState.history = [];
+        agState.messages = [];
+        agState.attachedImages = [];
+        renderAttachedImages();
+        renderMessages();
+        showToast("已开启新对话");
+      });
+    }
+
+    document.querySelectorAll("#aiModeTabs .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => setAgentMode(b.dataset.aimode));
+    });
+
+    if ($("btnAiAutofixLoop")) $("btnAiAutofixLoop").addEventListener("click", runAutofixLoop);
+
+    document.querySelectorAll("#aiCtxPills .ai-ctx-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        const k = pill.dataset.ctx;
+        if (agState.activeContexts.has(k)) agState.activeContexts.delete(k);
+        else agState.activeContexts.add(k);
+        refreshContextState();
+      });
+    });
+
+    if ($("btnAiSend")) $("btnAiSend").addEventListener("click", () => sendAgentMessage());
+    if ($("aiInput")) {
+      $("aiInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          sendAgentMessage();
+        }
+      });
+      $("aiInput").addEventListener("paste", (e) => {
+        const items = (e.clipboardData && e.clipboardData.items) || [];
+        for (const it of items) {
+          if (it.type && it.type.startsWith("image/")) {
+            const f = it.getAsFile();
+            if (f) {
+              e.preventDefault();
+              addImageFileToComposer(f);
+              return;
+            }
+          }
+        }
+      });
+    }
+
+    // Image attach button + drag & drop onto entire AI Drawer
+    if ($("btnAiAttachImg") && $("aiImgFileInput")) {
+      $("btnAiAttachImg").addEventListener("click", () => $("aiImgFileInput").click());
+      $("aiImgFileInput").addEventListener("change", async () => {
+        const files = Array.from($("aiImgFileInput").files || []);
+        $("aiImgFileInput").value = "";
+        for (const f of files) await addImageFileToComposer(f);
+      });
+    }
+    const drawer = $("aiDrawer");
+    if (drawer) {
+      let dDepth = 0;
+      const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+      drawer.addEventListener("dragenter", (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        dDepth++;
+        if ($("aiDropHint")) $("aiDropHint").classList.remove("hidden");
+      });
+      drawer.addEventListener("dragover", (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+      });
+      drawer.addEventListener("dragleave", (e) => {
+        if (!hasFiles(e)) return;
+        dDepth = Math.max(0, dDepth - 1);
+        if (dDepth === 0 && $("aiDropHint")) $("aiDropHint").classList.add("hidden");
+      });
+      drawer.addEventListener("drop", async (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        dDepth = 0;
+        if ($("aiDropHint")) $("aiDropHint").classList.add("hidden");
+        const imgs = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter(
+          (f) => (f.type && f.type.startsWith("image/")) || /\.(png|jpe?g|webp)$/i.test(f.name)
+        );
+        if (imgs.length === 0) return showToast("请拖入 PNG / JPG / WebP 格式的公式或表格截图");
+        for (const im of imgs) await addImageFileToComposer(im);
+      });
+    }
+
+    // Inline Edit Bar (⌘I) bindings
+    if ($("btnCloseInlineEdit")) $("btnCloseInlineEdit").addEventListener("click", closeInlineEdit);
+    if ($("btnInlineReject")) $("btnInlineReject").addEventListener("click", closeInlineEdit);
+    if ($("btnRunInlineEdit")) $("btnRunInlineEdit").addEventListener("click", () => executeInlineEdit());
+    if ($("btnInlineAccept")) $("btnInlineAccept").addEventListener("click", () => acceptInlineEdit({ recompile: false }));
+    if ($("btnInlineAcceptCompile")) $("btnInlineAcceptCompile").addEventListener("click", () => acceptInlineEdit({ recompile: true }));
+    if ($("inlineEditInput")) {
+      $("inlineEditInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (agState.inlineEdit.revised && !$("inlineEditActions").classList.contains("hidden")) {
+            acceptInlineEdit({ recompile: false });
+          } else {
+            executeInlineEdit();
+          }
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          closeInlineEdit();
+        }
+      });
+    }
+    document.querySelectorAll(".inline-edit-presets .ie-chip").forEach((c) => {
+      c.addEventListener("click", () => executeInlineEdit(c.dataset.ie));
+    });
+
+    // Track editor selection changes so @选区 pill updates live
+    const ed = $("codeEditor");
+    if (ed) {
+      ed.addEventListener("select", refreshContextState);
+      ed.addEventListener("mouseup", () => setTimeout(refreshContextState, 10));
+      ed.addEventListener("keyup", () => setTimeout(refreshContextState, 10));
+    }
+
+    // Restore saved drawer state (default closed on small screens, open if user opened it)
+    try {
+      const saved = localStorage.getItem("hachimitex_ai_drawer");
+      if (saved === "1") setDrawerOpen(true);
+    } catch {}
+    renderMessages();
+    refreshContextState();
+  }
+
+  bindAgentEvents();
+
+  window.HachimitexAgent = {
+    toggleDrawer,
+    setDrawerOpen,
+    openInlineEdit,
+    closeInlineEdit,
+    isInlineEditOpen: () => agState.inlineEdit.open,
+    runAutofixLoop,
+    refreshContextState,
+    openResearchMode: () => {
+      setDrawerOpen(true, { focusInput: true });
+      setAgentMode("research");
+    },
+  };
+})();

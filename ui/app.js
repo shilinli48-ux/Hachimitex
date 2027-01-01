@@ -36,6 +36,12 @@ const state = {
   templates: [],
   analysis: null,
   lastBuild: null,
+  lastGoodBuild: null,
+  lastGoodBuildProjectId: null,
+  lastCompileLog: "",
+  activeDiffBuild: null,
+  autoCompileEnabled: false,
+  autoCompileTimer: null,
   buildStamp: 0,
   previewMode: "rendered", // rendered | native
   zoom: 100,
@@ -54,7 +60,12 @@ const state = {
   translatingPara: false,
   paraTransRenderMath: true,
   paraTransExpanded: false,
+  layoutMode: "split-lr",
+  pdfChannel: null,
+  popoutWin: null,
   github: null,
+  ghWorkspaceRepo: null,
+  ghWorkspacePapers: [],
   ghRepos: [],
   currentGitStatus: null,
   ghWebPollTimer: null,
@@ -66,7 +77,7 @@ const state = {
   acState: { open: false, items: [], activeIdx: 0, replaceStart: 0, replaceEnd: 0, kind: "" },
   editorPrefs: { fontSize: 13, tabSize: 2, syntaxHighlight: true, autocomplete: true },
   activeHelpTab: "guide",
-  appVersion: "0.3.7",
+  appVersion: "0.4.0",
   updateInfo: null,
   checkingUpdate: false,
   applyingUpdate: false,
@@ -120,9 +131,15 @@ function startWindowHeartbeat() {
 
 async function init() {
   startWindowHeartbeat();
+  setupPdfBroadcastChannel();
   bindEvents();
+  try {
+    applyLayoutMode(localStorage.getItem("hachimitex_layout_mode") || "split-lr", { silent: true });
+  } catch {
+    applyLayoutMode("split-lr", { silent: true });
+  }
   const status = await api("GET", "/api/status");
-  state.appVersion = status.version || "0.3.7";
+  state.appVersion = status.version || "0.4.0";
   if ($("settingsVersionText")) $("settingsVersionText").textContent = `v${state.appVersion}`;
   if ($("updateCurrentVer")) $("updateCurrentVer").textContent = `v${state.appVersion}`;
   state.settings = status.settings;
@@ -322,6 +339,9 @@ function applySettingsToUI(s) {
   const sync = s.sync || {};
   if ($("chkAutoSyncCompile")) $("chkAutoSyncCompile").checked = sync.auto_sync_on_compile !== false;
   if ($("chkAutoPullOpen")) $("chkAutoPullOpen").checked = sync.auto_pull_on_open !== false;
+  if (window.HachimitexAgent && typeof window.HachimitexAgent.refreshContextState === "function") {
+    window.HachimitexAgent.refreshContextState();
+  }
 }
 
 function populateTemplateDropdown() {
@@ -330,16 +350,14 @@ function populateTemplateDropdown() {
     .join("");
 }
 
-/* ---------- Projects & Files (Overleaf-Style Unified Local + Cloud Switcher) ---------- */
+/* ---------- Projects & Files (Overleaf-Style Single Workspace Cloud + Local Switcher) ---------- */
 function renderProjectSelector() {
   const sel = $("projectSelect");
   if (!sel) return;
   const localProjs = state.projects || [];
-  const ghRepos = state.ghRepos || [];
-  const syncedIds = new Set(ghRepos.filter((r) => r.local_project_id).map((r) => r.local_project_id));
-  const cloudOnlyPapers = ghRepos.filter(
-    (r) => !r.local_project_id && (r.is_latex_repo || r.is_hachimitex) && !r.is_app_self_repo
-  );
+  const wsPapers = state.ghWorkspacePapers || [];
+  const syncedIds = new Set(wsPapers.filter((p) => p.local_project_id).map((p) => p.local_project_id));
+  const cloudOnlyPapers = wsPapers.filter((p) => !p.local_project_id);
 
   let html = "";
   if (cloudOnlyPapers.length > 0) {
@@ -350,9 +368,9 @@ function renderProjectSelector() {
         return `<option value="${escapeHtml(p.id)}">${escapeHtml(prefix + p.name)}</option>`;
       })
       .join("");
-    html += `</optgroup><optgroup label="☁ 云端论文（点选直接打开）">`;
+    html += `</optgroup><optgroup label="☁ 云端论文空间（点选直接打开）">`;
     html += cloudOnlyPapers
-      .map((r) => `<option value="cloud::${escapeHtml(r.full_name || r.name)}">☁ ${escapeHtml(r.name)}（云端）</option>`)
+      .map((p) => `<option value="ws::${escapeHtml(p.folder)}">☁ ${escapeHtml(p.name || p.folder)}（云端）</option>`)
       .join("");
     html += `</optgroup>`;
   } else {
@@ -376,32 +394,58 @@ function renderProjectSelector() {
   if ($("btnProjectHub")) {
     $("btnProjectHub").dataset.tip =
       cloudOnlyPapers.length > 0
-        ? `全部项目与云端论文（发现 ${cloudOnlyPapers.length} 篇云端未下载）|⌘O`
-        : "全部项目与云端论文（Overleaf 视图）|⌘O";
+        ? `我的论文库（云端空间有 ${cloudOnlyPapers.length} 篇待打开论文）|⌘O`
+        : "我的论文库（本机 + 专属云端空间）|⌘O";
   }
 }
 
-async function openCloudRepoDirectly(repo) {
-  if (!repo) return;
-  showToast(`正在从云端同步打开 ${repo.name}…`, 8000);
-  const res = await api("POST", "/api/github/clone", {
-    clone_url: repo.clone_url,
-    repo_name: repo.name,
-    display_name: repo.name.replace(/^hachimitex-/i, "") || repo.name,
-    owner: repo.owner || "",
-    default_branch: repo.default_branch || "main",
+async function openWorkspacePaperDirectly(paper) {
+  if (!paper || !paper.folder) return;
+  showToast(`正在从云端空间同步打开 ${paper.name || paper.folder}…`, 8000);
+  const res = await api("POST", "/api/github/workspace/open", {
+    folder: paper.folder,
+    name: paper.name || paper.folder,
   });
   await refreshProjects();
   await refreshGitHubRepos({ silent: true });
   closeModal("modalProjectHub");
   closeModal("modalSync");
   await selectProject(res.project.id);
-  showToast(res.message || `已打开云端论文 ${repo.name}`, 3600);
+  showToast(res.message || `已打开云端论文 ${paper.name || paper.folder}`, 3600);
   await runCompile();
+}
+
+async function importStandaloneRepoByUrl(rawUrl, btnEl = null) {
+  const url = (rawUrl || "").trim();
+  if (!url) {
+    showToast("请输入 Git 仓库地址（例如 https://github.com/user/fast-slow 或 user/fast-slow）", 3400);
+    return;
+  }
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = "导入中…";
+  }
+  try {
+    const res = await api("POST", "/api/github/import-url", { repo_url: url });
+    await refreshProjects();
+    closeModal("modalProjectHub");
+    closeModal("modalSync");
+    await selectProject(res.project.id);
+    showToast(res.message || `已导入独立仓库 ${res.project.name}`, 3600);
+    await runCompile();
+  } catch (err) {
+    showToast(err.message, 4500);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = "导入并打开";
+    }
+  }
 }
 
 async function openProjectHubModal(tabName = "papers") {
   state.activeProjHubTab = tabName || state.activeProjHubTab || "papers";
+  if (state.activeProjHubTab === "all_gh") state.activeProjHubTab = "cloud_only";
   document.querySelectorAll("#projHubTabs .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.hubtab === state.activeProjHubTab);
   });
@@ -426,31 +470,30 @@ function renderProjectHubList() {
   const tab = state.activeProjHubTab || "papers";
   const kw = ($("projHubSearch") ? $("projHubSearch").value : "").trim().toLowerCase();
   const localProjs = state.projects || [];
-  const ghRepos = state.ghRepos || [];
-  const repoByLocalId = new Map();
-  for (const r of ghRepos) {
-    if (r.local_project_id) repoByLocalId.set(r.local_project_id, r);
-  }
+  const wsPapers = state.ghWorkspacePapers || [];
+  const wsRepo = state.ghWorkspaceRepo;
+  const wsFullName = (wsRepo && wsRepo.full_name) || (signedIn ? `${state.github.login}/hachimitex-workspace` : "hachimitex-workspace");
 
-  const cloudPapersNotLocal = ghRepos.filter(
-    (r) => !r.local_project_id && (r.is_latex_repo || r.is_hachimitex) && !r.is_app_self_repo
-  );
-  const allCloudNotLocal = ghRepos.filter((r) => !r.local_project_id && !r.is_app_self_repo);
+  const wsByLocalId = new Map();
+  for (const p of wsPapers) {
+    if (p.local_project_id) wsByLocalId.set(p.local_project_id, p);
+  }
+  const cloudOnlyPapers = wsPapers.filter((p) => !p.local_project_id);
 
   let html = "";
 
   if (tab === "papers") {
     const rows = [];
-    // 1. Show uncloned Cloud Papers FIRST (just like Overleaf — Mac papers appear immediately on Windows!)
-    for (const r of cloudPapersNotLocal) {
-      if (kw && !`${r.name} ${r.full_name} ${r.description}`.toLowerCase().includes(kw)) continue;
-      rows.push({ kind: "cloud", repo: r });
+    // 1. Un-downloaded papers from single dedicated workspace repo FIRST
+    for (const wp of cloudOnlyPapers) {
+      if (kw && !`${wp.name} ${wp.folder} ${wp.main_file}`.toLowerCase().includes(kw)) continue;
+      rows.push({ kind: "cloud", paper: wp });
     }
-    // 2. Then local projects (marking which ones are cloud-synced vs local-only)
+    // 2. All local projects
     for (const p of localProjs) {
-      const linked = repoByLocalId.get(p.id) || null;
-      if (kw && !`${p.name} ${p.id} ${linked ? linked.full_name : ""}`.toLowerCase().includes(kw)) continue;
-      rows.push({ kind: "local", proj: p, repo: linked });
+      const linked = wsByLocalId.get(p.id) || null;
+      if (kw && !`${p.name} ${p.id} ${linked ? linked.folder : ""}`.toLowerCase().includes(kw)) continue;
+      rows.push({ kind: "local", proj: p, ws: linked });
     }
 
     if (rows.length === 0) {
@@ -459,34 +502,33 @@ function renderProjectHubList() {
       html = rows
         .map((item) => {
           if (item.kind === "cloud") {
-            const r = item.repo;
-            const dateStr = r.updated_at ? new Date(r.updated_at).toLocaleDateString() : "";
-            const vis = r.private ? "私有" : "公开";
+            const wp = item.paper;
+            const dateStr = wp.updated_at ? new Date(wp.updated_at).toLocaleDateString() : "";
             return `
               <div class="proj-hub-row is-cloud-new">
                 <div class="proj-hub-info">
                   <div class="proj-hub-title-row">
-                    <span class="proj-hub-name">☁ ${escapeHtml(r.name)}</span>
-                    <span class="api-badge-accent">云端论文（其他设备）</span>
-                    <span class="badge badge-muted">${vis}</span>
+                    <span class="proj-hub-name">☁ ${escapeHtml(wp.name || wp.folder)}</span>
+                    <span class="api-badge-accent">专属云端空间</span>
+                    <span class="badge badge-muted">${wp.file_count || 0} 个文件</span>
                   </div>
-                  <div class="proj-hub-sub">${escapeHtml(r.description || r.full_name)}${dateStr ? ` · 更新于 ${escapeHtml(dateStr)}` : ""}</div>
+                  <div class="proj-hub-sub">${escapeHtml(wsFullName)}/${escapeHtml(wp.folder)} · ${escapeHtml(wp.main_file || "main.tex")}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}</div>
                 </div>
                 <div class="proj-hub-actions">
-                  <button type="button" class="btn btn-xs btn-primary btn-hub-open-cloud" data-full="${escapeHtml(r.full_name || r.name)}">直接打开</button>
+                  <button type="button" class="btn btn-xs btn-primary btn-hub-open-ws" data-folder="${escapeHtml(wp.folder)}">直接打开</button>
                 </div>
               </div>`;
           }
           const p = item.proj;
-          const r = item.repo;
+          const wp = item.ws;
           const isCur = Boolean(state.currentProject && state.currentProject.id === p.id);
-          const syncBadge = r
-            ? `<span class="badge badge-ok">☁ 已同步 · ${escapeHtml(r.name)}</span>`
-            : `<span class="badge badge-muted">仅本机</span>`;
+          const syncBadge = wp
+            ? `<span class="badge badge-ok">☁ 云端空间 · ${escapeHtml(wp.folder)}</span>`
+            : `<span class="badge badge-muted">本机项目</span>`;
           const curBadge = isCur ? `<span class="api-badge-accent">当前打开</span>` : "";
           const syncAction =
-            !r && signedIn
-              ? `<button type="button" class="btn btn-xs btn-subtle btn-hub-sync-local" data-pid="${escapeHtml(p.id)}">同步上云</button>`
+            !wp && signedIn
+              ? `<button type="button" class="btn btn-xs btn-subtle btn-hub-add-ws" data-pid="${escapeHtml(p.id)}">加入云端</button>`
               : "";
           return `
             <div class="proj-hub-row ${isCur ? "is-active" : ""}">
@@ -496,7 +538,7 @@ function renderProjectHubList() {
                   ${syncBadge}
                   ${curBadge}
                 </div>
-                <div class="proj-hub-sub">${escapeHtml(p.main_file || "main.tex")} · ${escapeHtml(r ? r.full_name : p.path || "")}</div>
+                <div class="proj-hub-sub">${escapeHtml(p.main_file || "main.tex")} · ${escapeHtml(wp ? `${wsFullName}/${wp.folder}` : p.path || "")}</div>
               </div>
               <div class="proj-hub-actions">
                 ${syncAction}
@@ -506,66 +548,33 @@ function renderProjectHubList() {
         })
         .join("");
     }
-  } else if (tab === "cloud_only") {
-    const list = cloudPapersNotLocal.filter(
-      (r) => !kw || `${r.name} ${r.full_name} ${r.description}`.toLowerCase().includes(kw)
-    );
-    if (!signedIn) {
-      html = `<div class="muted-hint">请先点击上方「GitHub 一键登录」，即可列出你在其他电脑同步的云端论文。</div>`;
-    } else if (list.length === 0) {
-      html = `<div class="muted-hint">所有识别到的云端论文都已同步到本机！如果你的论文仓库没有标记 TeX，请切换到「全部 GitHub 仓库」直接打开。</div>`;
-    } else {
-      html = list
-        .map((r) => {
-          const dateStr = r.updated_at ? new Date(r.updated_at).toLocaleDateString() : "";
-          return `
-            <div class="proj-hub-row is-cloud-new">
-              <div class="proj-hub-info">
-                <div class="proj-hub-title-row">
-                  <span class="proj-hub-name">☁ ${escapeHtml(r.name)}</span>
-                  <span class="api-badge-accent">云端未下载</span>
-                  <span class="badge badge-muted">${r.private ? "私有" : "公开"}</span>
-                </div>
-                <div class="proj-hub-sub">${escapeHtml(r.description || r.full_name)}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}</div>
-              </div>
-              <div class="proj-hub-actions">
-                <button type="button" class="btn btn-xs btn-primary btn-hub-open-cloud" data-full="${escapeHtml(r.full_name || r.name)}">直接打开</button>
-              </div>
-            </div>`;
-        })
-        .join("");
-    }
   } else {
-    // all_gh: EVERY single GitHub repo (zero hidden!)
-    const list = ghRepos.filter(
-      (r) => !kw || `${r.name} ${r.full_name} ${r.description} ${r.language || ""}`.toLowerCase().includes(kw)
+    // cloud_only tab -> dedicated hachimitex-workspace paper folders
+    const list = wsPapers.filter(
+      (wp) => !kw || `${wp.name} ${wp.folder} ${wp.main_file}`.toLowerCase().includes(kw)
     );
     if (!signedIn) {
-      html = `<div class="muted-hint">请先点击上方「GitHub 一键登录」查看全部 GitHub 仓库。</div>`;
+      html = `<div class="muted-hint">请先点击上方「GitHub 一键登录」，系统将自动连接你的私有空间 <code>hachimitex-workspace</code>（绝不扫描你其他代码库）。</div>`;
     } else if (list.length === 0) {
-      html = `<div class="muted-hint">暂无匹配的 GitHub 仓库。</div>`;
+      html = `<div class="muted-hint">你的专属云端空间 <code>${escapeHtml(wsFullName)}</code> 目前还是空的！切回「全部论文」点击任意本地论文旁的「加入云端」，或点「+ 新建论文」即可自动同步上云。</div>`;
     } else {
       html = list
-        .map((r) => {
-          const dateStr = r.updated_at ? new Date(r.updated_at).toLocaleDateString() : "";
-          const tags = [
-            `<span class="badge badge-muted">${r.private ? "私有" : "公开"}</span>`,
-            r.is_latex_repo || r.is_hachimitex ? `<span class="badge badge-ok">LaTeX</span>` : "",
-            r.language ? `<span class="badge badge-muted">${escapeHtml(r.language)}</span>` : "",
-          ].join("");
-          const btn = r.local_project_id
-            ? `<button type="button" class="btn btn-xs btn-tinted btn-hub-open-local" data-pid="${escapeHtml(r.local_project_id)}">打开本地</button>`
-            : `<button type="button" class="btn btn-xs btn-primary btn-hub-open-cloud" data-full="${escapeHtml(r.full_name || r.name)}">直接打开</button>`;
+        .map((wp) => {
+          const dateStr = wp.updated_at ? new Date(wp.updated_at).toLocaleDateString() : "";
+          const actionBtn = wp.local_project_id
+            ? `<button type="button" class="btn btn-xs btn-tinted btn-hub-open-local" data-pid="${escapeHtml(wp.local_project_id)}">打开本地</button>`
+            : `<button type="button" class="btn btn-xs btn-primary btn-hub-open-ws" data-folder="${escapeHtml(wp.folder)}">直接打开</button>`;
           return `
-            <div class="proj-hub-row">
+            <div class="proj-hub-row ${wp.local_project_id ? "" : "is-cloud-new"}">
               <div class="proj-hub-info">
                 <div class="proj-hub-title-row">
-                  <span class="proj-hub-name">${escapeHtml(r.name)}</span>
-                  ${tags}
+                  <span class="proj-hub-name">☁ ${escapeHtml(wp.name || wp.folder)}</span>
+                  <span class="badge ${wp.local_project_id ? "badge-ok" : "badge-muted"}">${wp.local_project_id ? "已同步本机" : "云端未下载"}</span>
+                  <span class="badge badge-muted">${wp.file_count || 0} 个文件</span>
                 </div>
-                <div class="proj-hub-sub">${escapeHtml(r.description || r.full_name)}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}</div>
+                <div class="proj-hub-sub">${escapeHtml(wsFullName)}/${escapeHtml(wp.folder)} · ${escapeHtml(wp.main_file || "main.tex")}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}</div>
               </div>
-              <div class="proj-hub-actions">${btn}</div>
+              <div class="proj-hub-actions">${actionBtn}</div>
             </div>`;
         })
         .join("");
@@ -575,8 +584,8 @@ function renderProjectHubList() {
   listEl.innerHTML = html;
   if (footerEl) {
     footerEl.textContent = signedIn
-      ? `已登录 @${state.github.login} · 本机 ${localProjs.length} 个项目 · 云端待打开论文 ${cloudPapersNotLocal.length} 篇（全部仓库 ${ghRepos.length} 个）`
-      : "提示：登录 GitHub 后，Mac 与 Windows 之间可直接同步与打开云端论文。";
+      ? `专属私有空间：${wsFullName}（仅访问此单库）· 云端 ${wsPapers.length} 篇论文 · 本机 ${localProjs.length} 个项目`
+      : "提示：登录 GitHub 后仅访问专属私有库 hachimitex-workspace，绝不扫描其他仓库。";
   }
 
   listEl.querySelectorAll(".btn-hub-open-local").forEach((btn) => {
@@ -587,25 +596,39 @@ function renderProjectHubList() {
     });
   });
 
-  listEl.querySelectorAll(".btn-hub-sync-local").forEach((btn) => {
+  listEl.querySelectorAll(".btn-hub-add-ws").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      closeModal("modalProjectHub");
-      await selectProject(btn.dataset.pid);
-      openModal("modalSync");
-      switchSyncSubTab("project");
-      await Promise.all([refreshGitHubStatus(), refreshSnapshots(), refreshGitStatus()]);
+      const pid = btn.dataset.pid;
+      btn.disabled = true;
+      btn.textContent = "同步上云…";
+      try {
+        if (state.currentProject && state.currentProject.id === pid && state.dirty) {
+          await saveCurrentFile(true);
+        }
+        const res = await api("POST", `/api/projects/${encodeURIComponent(pid)}/github/add-to-workspace`, {});
+        await Promise.all([refreshProjects(), refreshGitHubRepos({ silent: true })]);
+        if (state.currentProject && state.currentProject.id === pid) {
+          await refreshGitStatus();
+        }
+        renderProjectHubList();
+        showToast(`✅ ${res.message}`, 3600);
+      } catch (err) {
+        showToast(err.message, 4200);
+        btn.disabled = false;
+        btn.textContent = "加入云端";
+      }
     });
   });
 
-  listEl.querySelectorAll(".btn-hub-open-cloud").forEach((btn) => {
+  listEl.querySelectorAll(".btn-hub-open-ws").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const key = btn.dataset.full;
-      const repo = (state.ghRepos || []).find((r) => (r.full_name || r.name) === key);
-      if (!repo) return;
+      const folder = btn.dataset.folder;
+      const paper = (state.ghWorkspacePapers || []).find((p) => p.folder === folder);
+      if (!paper) return;
       btn.disabled = true;
       btn.textContent = "同步打开中…";
       try {
-        await openCloudRepoDirectly(repo);
+        await openWorkspacePaperDirectly(paper);
       } catch (err) {
         showToast(err.message, 4500);
         btn.disabled = false;
@@ -623,9 +646,16 @@ async function refreshProjects() {
 
 async function selectProject(projectId) {
   closeAutocomplete();
+  const prevPid = state.currentProject ? state.currentProject.id : null;
   const data = await api("GET", `/api/projects/${encodeURIComponent(projectId)}/files`);
   state.currentProject = data.project;
   state.files = data.files || [];
+  if (prevPid !== projectId) {
+    state.lastGoodBuild = null;
+    state.lastGoodBuildProjectId = null;
+    state.lastCompileLog = "";
+    state.activeDiffBuild = null;
+  }
   $("projectSelect").value = projectId;
   renderFileList();
   const mainFile = state.currentProject.main_file || "main.tex";
@@ -635,6 +665,9 @@ async function selectProject(projectId) {
   }
   refreshProjectBibInfo().catch(() => {});
   await refreshGitStatus().catch(() => {});
+  if (window.HachimitexPro && typeof window.HachimitexPro.onProjectChanged === "function") {
+    window.HachimitexPro.onProjectChanged();
+  }
 
   // Optional auto-pull when switching/opening a Git-bound project with a clean working tree
   const autoPullOn = $("chkAutoPullOpen")
@@ -709,12 +742,15 @@ async function autoPushAfterCompile(projectId) {
 }
 
 function renderFileList() {
+  const mainFile = (state.currentProject && state.currentProject.main_file) || "main.tex";
+  const imgExts = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
   $("fileList").innerHTML = state.files
     .map((f) => {
       const icon = f.ext === ".tex" ? ICONS.fileTex : f.ext === ".bib" ? ICONS.fileBib : ICONS.fileAsset;
+      const isMain = f.path === mainFile;
       return `
-      <li class="file-item ${f.path === state.currentFile ? "active" : ""}" data-path="${escapeHtml(f.path)}">
-        <span class="file-item-left">${icon}<span>${escapeHtml(f.path)}</span></span>
+      <li class="file-item ${f.path === state.currentFile ? "active" : ""}" data-path="${escapeHtml(f.path)}" data-ext="${escapeHtml(f.ext || "")}" data-editable="${f.editable ? "1" : "0"}" title="左键打开 · 右键管理（设为主文件 / 重命名 / 删除）">
+        <span class="file-item-left">${icon}<span>${escapeHtml(f.path)}</span>${isMain ? `<span class="file-main-badge">主</span>` : ""}</span>
         <span class="file-ext">${escapeHtml(f.ext)}</span>
       </li>`;
     })
@@ -723,8 +759,18 @@ function renderFileList() {
     el.addEventListener("click", () => {
       const p = el.dataset.path;
       const fileObj = state.files.find((x) => x.path === p);
-      if (fileObj && fileObj.editable) loadFile(p);
-      else showToast("该文件为二进制/非文本资源，编译时会自动引用");
+      if (fileObj && fileObj.editable) {
+        loadFile(p);
+      } else if (fileObj && imgExts.has((fileObj.ext || "").toLowerCase()) && window.HachimitexPro) {
+        window.HachimitexPro.openImagePreview(p);
+      } else {
+        showToast("该文件为非文本资源，编译时会自动引用（右键可在文件管理器中显示）");
+      }
+    });
+    el.addEventListener("contextmenu", (e) => {
+      if (window.HachimitexPro && typeof window.HachimitexPro.openFileContextMenu === "function") {
+        window.HachimitexPro.openFileContextMenu(e, el.dataset.path);
+      }
     });
   });
 }
@@ -1624,6 +1670,9 @@ function updateCursorPos() {
   const { line, col } = getCursorLineCol();
   $("cursorPos").textContent = `行 ${line}, 列 ${col}`;
   highlightActiveOutlineItem();
+  if (window.HachimitexPro && typeof window.HachimitexPro.onCursorMoved === "function") {
+    window.HachimitexPro.onCursorMoved();
+  }
 }
 
 function positionEditorLineFlash() {
@@ -2008,16 +2057,28 @@ async function applyAllFixes() {
 }
 
 /* ---------- Compile & Single-PDF Preview ---------- */
-async function runCompile() {
+function scheduleAutoCompile() {
+  if (!state.autoCompileEnabled || !state.currentProject) return;
+  if (!state.currentFile.endsWith(".tex") && !state.currentFile.endsWith(".bib")) return;
+  clearTimeout(state.autoCompileTimer);
+  state.autoCompileTimer = setTimeout(() => {
+    if (!state.autoCompileEnabled || state.compiling || !state.currentProject) return;
+    runCompile({ silentAuto: true });
+  }, 1500);
+}
+
+async function runCompile({ silentAuto = false } = {}) {
   if (state.compiling || !state.currentProject) return;
+  clearTimeout(state.autoCompileTimer);
   state.compiling = true;
+  state.activeDiffBuild = null;
   const btn = $("btnCompile");
   btn.disabled = true;
   if ($("compileIconPlay")) $("compileIconPlay").classList.add("hidden");
   if ($("compileIconSpin")) $("compileIconSpin").classList.remove("hidden");
-  btn.dataset.tip = "正在编译 PDF…";
+  btn.dataset.tip = silentAuto ? "自动编译 PDF 中…" : "正在编译 PDF…";
   $("buildRibbon").className = "build-ribbon";
-  $("buildRibbon").innerHTML = "<span>正在编译 LaTeX 与 SyncTeX 索引…</span>";
+  $("buildRibbon").innerHTML = `<span>${silentAuto ? "后台静默自动编译中（保留当前阅读位置）…" : "正在编译 LaTeX 与 SyncTeX 索引…"}</span>`;
 
   try {
     // Auto-save current dirty file before compiling (main_file or subfile/.bib)
@@ -2072,6 +2133,11 @@ async function runCompile() {
 
 function renderBuildResults(res) {
   const src = res.source_build;
+  state.lastCompileLog = (src && src.raw_log) || "";
+  if (src && src.has_pdf && state.currentProject) {
+    state.lastGoodBuild = src;
+    state.lastGoodBuildProjectId = state.currentProject.id;
+  }
 
   // 1. Build Ribbon
   const ok = src && src.has_pdf;
@@ -2095,11 +2161,18 @@ function renderBuildResults(res) {
     }
   }
   const needTexGuideBtn = Boolean(src && (src.missing_tex || (!ok && src.engine === "tectonic")));
+  const showAutoFixBtn = Boolean(src && (!src.success || !ok));
   $("buildRibbon").innerHTML =
     `<span>${escapeHtml(parts.join("   |   "))}</span>` +
+    (showAutoFixBtn
+      ? `<button id="btnRibbonAutoFix" type="button" class="btn btn-xs btn-primary" style="margin-left:10px;">🛠️ AI 自动修报错</button>`
+      : "") +
     (needTexGuideBtn
-      ? `<button id="btnRibbonTexGuide" type="button" class="btn btn-xs btn-tinted" style="margin-left:10px;">TeX 引擎安装引导 →</button>`
+      ? `<button id="btnRibbonTexGuide" type="button" class="btn btn-xs btn-tinted" style="margin-left:8px;">TeX 引擎安装引导 →</button>`
       : "");
+  if ($("btnRibbonAutoFix")) {
+    $("btnRibbonAutoFix").addEventListener("click", () => window.HachimitexAgent?.runAutofixLoop?.());
+  }
   if ($("btnRibbonTexGuide")) {
     $("btnRibbonTexGuide").addEventListener("click", () => openHelpModal("tex"));
   }
@@ -2107,8 +2180,12 @@ function renderBuildResults(res) {
   // 2. TeX Log Panel
   renderTexLogPanel(src);
 
-  // 3. Render Single Full-Width PDF
+  // 3. Render Single Full-Width PDF & broadcast live update to any pop-out PDF window
   renderPdfPane(src);
+  broadcastPdfState();
+  if (window.HachimitexAgent && typeof window.HachimitexAgent.refreshContextState === "function") {
+    window.HachimitexAgent.refreshContextState();
+  }
 }
 
 function renderTexLogPanel(src) {
@@ -2149,59 +2226,128 @@ function renderTexLogPanel(src) {
   if (errCnt > 0) switchDrawerTab("texlog");
 }
 
-function renderPdfPane(build) {
+function renderPdfPane(build, opts = {}) {
   const metaEl = $("pdfColMeta");
   const container = $("srcPages");
+  const hadRenderedPages = container.querySelectorAll(".pdf-page-wrap").length > 0;
+  const prevScrollTop = hadRenderedPages ? container.scrollTop : 0;
+  const prevScrollHeight = hadRenderedPages ? container.scrollHeight : 0;
+  const prevRatio = prevScrollHeight > 0 ? prevScrollTop / prevScrollHeight : 0;
 
-  if (!build || !build.has_pdf) {
-    container.classList.remove("mode-native");
-    metaEl.textContent = build ? "编译失败" : "未编译";
-    container.innerHTML = `<div class="empty-state">
-      <div class="empty-title">未能生成 PDF</div>
-      <div class="empty-sub">请展开左下角「编译日志」查看报错详情，或点击「AI 排错」获取修复建议。</div>
-    </div>`;
-    return;
+  let effectiveBuild = build;
+  let staleFallback = false;
+  if (!effectiveBuild || !effectiveBuild.has_pdf) {
+    const canKeepLastGood =
+      !opts.isDiff &&
+      state.lastGoodBuild &&
+      state.lastGoodBuild.has_pdf &&
+      state.currentProject &&
+      state.lastGoodBuildProjectId === state.currentProject.id;
+    if (canKeepLastGood) {
+      effectiveBuild = state.lastGoodBuild;
+      staleFallback = true;
+    } else {
+      container.classList.remove("mode-native");
+      metaEl.textContent = build ? "编译失败" : "未编译";
+      container.innerHTML = `<div class="empty-state">
+        <div class="empty-title">未能生成 PDF</div>
+        <div class="empty-sub">请展开左下角「编译日志」查看报错详情，或点击「AI 排错」获取修复建议。</div>
+      </div>`;
+      return;
+    }
   }
 
-  const pages = (build.pages && build.pages.pages) || [];
-  const stamp = state.buildStamp || Date.now();
-  const syncTag = build.has_synctex ? adaptShortcuts(" · 双击跳源码 · ⌥+点击译段落") : "";
-  metaEl.textContent = `${pages.length || "?"} 页 · ${build.engine}${syncTag}`;
+  const pages = (effectiveBuild.pages && effectiveBuild.pages.pages) || [];
+  const stamp = opts.stamp || state.buildStamp || Date.now();
+  const syncTag = effectiveBuild.has_synctex && !opts.isDiff ? adaptShortcuts(" · 双击跳源码 · ⌥+点击译段落") : "";
+  metaEl.textContent = opts.isDiff
+    ? `审稿对比 PDF · ${pages.length || "?"} 页`
+    : staleFallback
+      ? `保留上一版 PDF · ${pages.length || "?"} 页`
+      : `${pages.length || "?"} 页 · ${effectiveBuild.engine}${syncTag}`;
+
+  const bannerHtml = opts.isDiff
+    ? `<div class="pdf-diff-banner">
+        <span>📝 正在预览审稿修改痕迹 PDF（红删蓝增 · ${escapeHtml(opts.diffLabel || "latexdiff")}）</span>
+        <div class="pdf-banner-actions">
+          <button id="btnRevealDiffPdf" type="button" class="btn btn-xs btn-subtle">导出对比 PDF</button>
+          <button id="btnExitDiffPdf" type="button" class="btn btn-xs btn-primary">返回正文 PDF</button>
+        </div>
+      </div>`
+    : staleFallback
+      ? `<div class="pdf-stale-banner">
+          <span>⚠️ 本次编译存在错误，已保留上一版可用 PDF（不白屏）。</span>
+          <div class="pdf-banner-actions">
+            <button id="btnStaleOpenLog" type="button" class="btn btn-xs btn-subtle">查看日志</button>
+            <button id="btnStaleAutoFix" type="button" class="btn btn-xs btn-primary">🛠️ 自动修报错</button>
+          </div>
+        </div>`
+      : "";
+
+  const bindBannerActions = () => {
+    if ($("btnStaleOpenLog")) $("btnStaleOpenLog").addEventListener("click", () => switchDrawerTab("texlog"));
+    if ($("btnStaleAutoFix")) $("btnStaleAutoFix").addEventListener("click", () => window.HachimitexAgent?.runAutofixLoop?.());
+    if ($("btnExitDiffPdf")) {
+      $("btnExitDiffPdf").addEventListener("click", () => {
+        state.activeDiffBuild = null;
+        renderPdfPane(state.lastBuild && state.lastBuild.source_build);
+        broadcastPdfState();
+      });
+    }
+    if ($("btnRevealDiffPdf")) {
+      $("btnRevealDiffPdf").addEventListener("click", async () => {
+        try {
+          const res = await api("POST", "/api/export-pdf", { build_id: effectiveBuild.build_id });
+          showToast(`已在文件管理器中定位对比 PDF：${res.path}`);
+        } catch (err) {
+          showToast(`导出失败：${err.message}`, 3500);
+        }
+      });
+    }
+  };
 
   if (state.previewMode === "native") {
     container.classList.add("mode-native");
-    container.innerHTML = `<iframe class="pdf-iframe" src="/api/build/${encodeURIComponent(build.build_id)}/pdf?v=${stamp}#toolbar=1&view=FitH"></iframe>`;
+    container.innerHTML = `${bannerHtml}<iframe class="pdf-iframe" src="/api/build/${encodeURIComponent(effectiveBuild.build_id)}/pdf?v=${stamp}#toolbar=1&view=FitH"></iframe>`;
+    bindBannerActions();
     return;
   }
 
   if (pages.length === 0) {
     container.classList.add("mode-native");
-    const reason = (build.pages && build.pages.error) || "本机未找到分页光栅渲染器，已自动回退到原生 PDF 视图";
+    const reason = (effectiveBuild.pages && effectiveBuild.pages.error) || "本机未找到分页光栅渲染器，已自动回退到原生 PDF 视图";
     container.innerHTML = `
+      ${bannerHtml}
       <div class="pdf-fallback-banner">
         <span>高清分页预览暂不可用（${escapeHtml(reason)}），已回退为原生 PDF 视图（不支持双击回源码）。</span>
       </div>
-      <iframe class="pdf-iframe" src="/api/build/${encodeURIComponent(build.build_id)}/pdf?v=${stamp}#toolbar=1&view=FitH"></iframe>`;
+      <iframe class="pdf-iframe" src="/api/build/${encodeURIComponent(effectiveBuild.build_id)}/pdf?v=${stamp}#toolbar=1&view=FitH"></iframe>`;
+    bindBannerActions();
     return;
   }
 
   container.classList.remove("mode-native");
   const widthPct = state.zoom;
-  const syncCls = build.has_synctex ? "synctex-ready" : "";
-  const pageTitle = build.has_synctex ? ` title="${escapeHtml(adaptShortcuts("双击或 ⌘+点击跳回源码 · ⌥+点击自动选中并翻译该段"))}"` : "";
-  container.innerHTML = pages
-    .map((p) => {
-      const scaleVal = Number(p.scale || 2.0);
-      const ptW = Number(p.pt_width || (p.width ? p.width / scaleVal : 612));
-      const ptH = Number(p.pt_height || (p.height ? p.height / scaleVal : 792));
-      const imgUrl = `/api/build/${encodeURIComponent(build.build_id)}/page/${p.page}.png?v=${stamp}`;
-      return `
+  const syncCls = effectiveBuild.has_synctex && !opts.isDiff ? "synctex-ready" : "";
+  const pageTitle = effectiveBuild.has_synctex && !opts.isDiff
+    ? ` title="${escapeHtml(adaptShortcuts("双击或 ⌘+点击跳回源码 · ⌥+点击自动选中并翻译该段"))}"`
+    : "";
+  container.innerHTML =
+    bannerHtml +
+    pages
+      .map((p) => {
+        const scaleVal = Number(p.scale || 2.0);
+        const ptW = Number(p.pt_width || (p.width ? p.width / scaleVal : 612));
+        const ptH = Number(p.pt_height || (p.height ? p.height / scaleVal : 792));
+        const imgUrl = `/api/build/${encodeURIComponent(effectiveBuild.build_id)}/page/${p.page}.png?v=${stamp}`;
+        return `
       <div class="pdf-page-wrap ${syncCls}" style="width:${widthPct}%;aspect-ratio:${ptW} / ${ptH}" data-page="${p.page}" data-pt-width="${ptW}" data-pt-height="${ptH}"${pageTitle}>
         <img class="pdf-page-img" src="${imgUrl}" alt="Page ${p.page}" draggable="false" />
         <span class="pdf-page-num">${p.page} / ${pages.length}</span>
       </div>`;
-    })
-    .join("");
+      })
+      .join("");
+  bindBannerActions();
 
   container.querySelectorAll(".pdf-page-wrap").forEach((wrap) => {
     const img = wrap.querySelector(".pdf-page-img");
@@ -2214,7 +2360,7 @@ function renderPdfPane(build) {
         errDiv.querySelector("button").addEventListener("click", (ev) => {
           ev.stopPropagation();
           errDiv.remove();
-          img.src = `/api/build/${encodeURIComponent(build.build_id)}/page/${wrap.dataset.page}.png?v=${Date.now()}`;
+          img.src = `/api/build/${encodeURIComponent(effectiveBuild.build_id)}/page/${wrap.dataset.page}.png?v=${Date.now()}`;
         });
         wrap.appendChild(errDiv);
       });
@@ -2222,23 +2368,25 @@ function renderPdfPane(build) {
 
     wrap.addEventListener("dblclick", (e) => {
       e.preventDefault();
-      if (!build.has_synctex) {
+      if (opts.isDiff) return showToast("当前正在预览审稿对比 PDF，点上方「返回正文 PDF」即可恢复跳转");
+      if (!effectiveBuild.has_synctex) {
         showToast(adaptShortcuts("本次编译未生成 SyncTeX 索引，请按 ⌘B 重新编译"));
         return;
       }
       syncPdfToTex(wrap, e.clientX, e.clientY, { translateAfter: false });
     });
     wrap.addEventListener("click", (e) => {
+      if (opts.isDiff) return;
       if (e.altKey) {
         e.preventDefault();
-        if (!build.has_synctex) {
+        if (!effectiveBuild.has_synctex) {
           showToast(adaptShortcuts("本次编译未生成 SyncTeX 索引，请按 ⌘B 重新编译"));
           return;
         }
         syncPdfToTex(wrap, e.clientX, e.clientY, { translateAfter: true });
       } else if (e.metaKey || e.ctrlKey) {
         e.preventDefault();
-        if (!build.has_synctex) {
+        if (!effectiveBuild.has_synctex) {
           showToast(adaptShortcuts("本次编译未生成 SyncTeX 索引，请按 ⌘B 重新编译"));
           return;
         }
@@ -2246,6 +2394,17 @@ function renderPdfPane(build) {
       }
     });
   });
+
+  // Preserve exact PDF reading scroll position across recompiles (never jump back to Page 1!)
+  if (hadRenderedPages && prevScrollTop > 4 && !opts.resetScroll) {
+    requestAnimationFrame(() => {
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      if (maxScroll > 0) {
+        const nextTop = prevScrollTop <= maxScroll ? prevScrollTop : Math.round(prevRatio * container.scrollHeight);
+        container.scrollTop = Math.min(maxScroll, Math.max(0, nextTop));
+      }
+    });
+  }
 }
 
 function updateZoom(delta) {
@@ -2358,9 +2517,11 @@ async function syncTexToPdf({ lineOverride = null, colOverride = null } = {}) {
     }
 
     if (highlightPdfSyncResult(res.source)) {
+      broadcastForwardSync(res.source);
       const dirtyHint = state.dirty ? "（源码有未编译改动）" : "";
       showToast(`第 ${line} 行 → 第 ${res.source.page} 页${dirtyHint}`, 2000);
     } else {
+      broadcastForwardSync(res.source);
       const pages = (srcBuild.pages && srcBuild.pages.pages) || [];
       if (pages.length === 0) {
         showToast("当前未生成高清分页图像，无法在 PDF 中高亮定位（请检查 PDF 渲染器）", 3600);
@@ -2591,6 +2752,10 @@ function switchBibModalTab(tabName) {
   });
   $("bibTab-search").classList.toggle("hidden", tabName !== "search");
   $("bibTab-library").classList.toggle("hidden", tabName !== "library");
+  if ($("bibTab-zotero")) $("bibTab-zotero").classList.toggle("hidden", tabName !== "zotero");
+  if (tabName === "zotero" && window.HachimitexPro && typeof window.HachimitexPro.onOpenZoteroTab === "function") {
+    window.HachimitexPro.onOpenZoteroTab();
+  }
 }
 
 async function refreshProjectBibInfo() {
@@ -3074,7 +3239,7 @@ function updateAutoCreateCardVisibility() {
   card.classList.toggle("hidden", !canAutoCreate);
   if (canAutoCreate && st && st.suggested_repo_name && $("ghNewRepoName")) {
     if (!$("ghNewRepoName").dataset.userEdited || $("ghNewRepoName").dataset.projId !== (state.currentProject && state.currentProject.id)) {
-      $("ghNewRepoName").value = st.suggested_repo_name;
+      $("ghNewRepoName").value = st.suggested_repo_name.replace(/^hachimitex-/i, "") || st.suggested_repo_name;
       $("ghNewRepoName").dataset.projId = (state.currentProject && state.currentProject.id) || "";
       $("ghNewRepoName").dataset.userEdited = "";
     }
@@ -3182,37 +3347,45 @@ function switchSyncSubTab(tabName) {
 async function refreshGitHubRepos(opts = {}) {
   const silent = Boolean(opts && opts.silent);
   const notifyCloudPapers = Boolean(opts && opts.notifyCloudPapers);
+  const syncLocal = Boolean(opts && opts.syncLocal);
   const listEl = $("ghCloudReposList");
   if (!state.github || !state.github.logged_in) {
     if (listEl && !silent) {
-      listEl.innerHTML = `<div class="muted-hint">请先在上方登录 GitHub，即可查看并一键打开你在其他电脑同步的论文仓库。</div>`;
+      listEl.innerHTML = `<div class="muted-hint">请先在上方登录 GitHub，即可自动连接专属私有空间 <code>hachimitex-workspace</code>（绝不扫描你其他仓库）。</div>`;
     }
     return [];
   }
   if (listEl && !silent) {
-    listEl.innerHTML = `<div class="muted-hint">正在拉取你的 GitHub 云端仓库列表…</div>`;
+    listEl.innerHTML = `<div class="muted-hint">正在连接专属云端空间 <code>hachimitex-workspace</code>…</div>`;
   }
   try {
-    const res = await api("GET", "/api/github/repos");
-    state.ghRepos = res.repos || [];
+    const res = await api("GET", `/api/github/workspace${syncLocal ? "?sync=1" : ""}`);
+    state.ghWorkspaceRepo = res.repo || null;
+    state.ghWorkspacePapers = res.papers || [];
+    const metaBar = $("ghWorkspaceMetaBar");
+    if (metaBar && state.ghWorkspaceRepo) {
+      const fn = state.ghWorkspaceRepo.full_name || state.ghWorkspaceRepo.name || "hachimitex-workspace";
+      const htmlUrl = state.ghWorkspaceRepo.html_url || "";
+      metaBar.innerHTML = htmlUrl
+        ? `专属私有空间：<a class="gh-repo-link" href="${escapeHtml(htmlUrl)}" target="_blank" rel="noopener">${escapeHtml(fn)}</a>（仅访问此单库 · 共 ${state.ghWorkspacePapers.length} 篇论文）`
+        : `专属私有空间：<code>${escapeHtml(fn)}</code>（共 ${state.ghWorkspacePapers.length} 篇论文）`;
+    }
     renderProjectSelector();
     renderGitHubReposList();
     if ($("modalProjectHub") && !$("modalProjectHub").classList.contains("hidden")) {
       renderProjectHubList();
     }
     if (notifyCloudPapers) {
-      const cloudOnly = state.ghRepos.filter(
-        (r) => !r.local_project_id && (r.is_latex_repo || r.is_hachimitex) && !r.is_app_self_repo
-      );
+      const cloudOnly = state.ghWorkspacePapers.filter((p) => !p.local_project_id);
       if (cloudOnly.length > 0) {
-        const names = cloudOnly.slice(0, 2).map((r) => r.name).join("、");
-        showToast(`☁ 发现 ${cloudOnly.length} 篇云端论文（${names}），可在左上角直接打开`, 4200);
+        const names = cloudOnly.slice(0, 2).map((p) => p.name || p.folder).join("、");
+        showToast(`☁ 云端空间发现 ${cloudOnly.length} 篇论文（${names}），可在左上角直接打开`, 4200);
       }
     }
-    return state.ghRepos;
+    return state.ghWorkspacePapers;
   } catch (err) {
     if (listEl && !silent) {
-      listEl.innerHTML = `<div class="muted-hint">加载仓库列表失败：${escapeHtml(err.message)}</div>`;
+      listEl.innerHTML = `<div class="muted-hint">加载专属云端空间失败：${escapeHtml(err.message)}</div>`;
     }
     return [];
   }
@@ -3225,48 +3398,38 @@ function renderGitHubReposList() {
     listEl.innerHTML = `<div class="muted-hint">请先在上方登录 GitHub。</div>`;
     return;
   }
-  const all = state.ghRepos || [];
-  const onlyLatex = $("chkGhOnlyHachi") && $("chkGhOnlyHachi").checked;
+  const all = state.ghWorkspacePapers || [];
   const kw = ($("ghRepoFilter") ? $("ghRepoFilter").value : "").trim().toLowerCase();
 
-  const filtered = all.filter((r) => {
-    if (onlyLatex && !(r.is_latex_repo || r.is_hachimitex)) return false;
-    if (kw && !`${r.name} ${r.full_name} ${r.description} ${r.language || ""}`.toLowerCase().includes(kw)) return false;
+  const filtered = all.filter((p) => {
+    if (kw && !`${p.name} ${p.folder} ${p.main_file}`.toLowerCase().includes(kw)) return false;
     return true;
   });
 
   if (filtered.length === 0) {
     listEl.innerHTML = `<div class="muted-hint">${
       all.length === 0
-        ? "你的 GitHub 账号下暂无仓库，先在「当前项目同步」一键创建一个私有同步仓库吧！"
-        : onlyLatex
-          ? "未筛选到带 LaTeX / Hachimitex 标记的仓库（可取消勾选「仅论文 / TeX」查看全部仓库）。"
-          : "没有匹配该关键词的仓库。"
+        ? "你的专属云端空间 hachimitex-workspace 还没有论文，先在左侧「当前项目同步」点击「加入云端空间并同步」吧！"
+        : "没有匹配该关键词的论文。"
     }</div>`;
     return;
   }
 
   listEl.innerHTML = filtered
-    .map((r, idx) => {
-      const visBadge = r.private ? `<span class="badge badge-muted">私有</span>` : `<span class="badge badge-warn">公开</span>`;
-      const paperBadge = r.is_hachimitex
-        ? `<span class="badge badge-ok">Hachimitex</span>`
-        : r.is_latex_repo
-          ? `<span class="badge badge-ok">LaTeX 论文</span>`
-          : "";
-      const dateStr = r.updated_at ? new Date(r.updated_at).toLocaleDateString() : "";
-      const actionBtn = r.local_project_id
-        ? `<button class="btn btn-xs btn-subtle btn-gh-open-local" data-proj="${escapeHtml(r.local_project_id)}">打开本地</button>`
+    .map((p, idx) => {
+      const dateStr = p.updated_at ? new Date(p.updated_at).toLocaleDateString() : "";
+      const actionBtn = p.local_project_id
+        ? `<button class="btn btn-xs btn-subtle btn-gh-open-local" data-proj="${escapeHtml(p.local_project_id)}">打开本地</button>`
         : `<button class="btn btn-xs btn-primary btn-gh-clone" data-idx="${idx}">直接打开</button>`;
       return `
       <div class="gh-repo-item">
         <div class="gh-repo-info">
           <div class="gh-repo-name-row">
-            <span class="gh-repo-name">${escapeHtml(r.name)}</span>
-            ${visBadge}
-            ${paperBadge}
+            <span class="gh-repo-name">☁ ${escapeHtml(p.name || p.folder)}</span>
+            <span class="badge ${p.local_project_id ? "badge-ok" : "badge-muted"}">${p.local_project_id ? "已同步本机" : "云端未下载"}</span>
+            <span class="badge badge-muted">${p.file_count || 0} 个文件</span>
           </div>
-          <div class="gh-repo-desc">${escapeHtml(r.description || r.full_name)}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}</div>
+          <div class="gh-repo-desc">目录：${escapeHtml(p.folder)}/ · ${escapeHtml(p.main_file || "main.tex")}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}</div>
         </div>
         ${actionBtn}
       </div>`;
@@ -3284,12 +3447,12 @@ function renderGitHubReposList() {
 
   listEl.querySelectorAll(".btn-gh-clone").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const rec = filtered[Number(btn.dataset.idx)];
-      if (!rec) return;
+      const paper = filtered[Number(btn.dataset.idx)];
+      if (!paper) return;
       btn.disabled = true;
       btn.textContent = "同步打开中…";
       try {
-        await openCloudRepoDirectly(rec);
+        await openWorkspacePaperDirectly(paper);
       } catch (err) {
         showToast(err.message, 4200);
         btn.disabled = false;
@@ -3339,8 +3502,11 @@ async function refreshGitStatus() {
     if ($("gitRemoteUrl")) $("gitRemoteUrl").value = st.remote_url || "";
     const parts = [];
     if (st.remote_url) {
+      const wsSuffix = st.is_workspace && st.workspace_folder ? `/${st.workspace_folder}` : "";
       if (st.remote_html_url) {
-        parts.push(`远程：<a class="gh-repo-link" href="${escapeHtml(st.remote_html_url)}" target="_blank" rel="noopener">${escapeHtml(st.remote_html_url.replace(/^https?:\/\/github\.com\//, ""))}</a>`);
+        parts.push(
+          `${st.is_workspace ? "专属空间" : "远程"}：<a class="gh-repo-link" href="${escapeHtml(st.remote_html_url)}" target="_blank" rel="noopener">${escapeHtml(st.remote_html_url.replace(/^https?:\/\/github\.com\//, "") + wsSuffix)}</a>`
+        );
       } else {
         parts.push(`远程：${escapeHtml(st.remote_url)}`);
       }
@@ -3427,6 +3593,9 @@ function applyTheme(theme) {
       window.webkit.messageHandlers.windowControl.postMessage(isDark ? "theme-dark" : "theme-light");
     }
   } catch {}
+  if (state.pdfChannel) {
+    try { state.pdfChannel.postMessage({ type: "theme_update", theme: isDark ? "dark" : "light" }); } catch {}
+  }
 }
 
 function setupAppleTooltips() {
@@ -3503,6 +3672,128 @@ function setupAppleTooltips() {
   window.addEventListener("blur", hide);
 }
 
+/* ---------- Overleaf-Style Layout Switcher & Live-Synced Pop-Out PDF Window ---------- */
+function applyLayoutMode(mode, { silent = false } = {}) {
+  const valid = new Set(["split-lr", "split-tb", "editor-only", "pdf-only"]);
+  const next = valid.has(mode) ? mode : "split-lr";
+  state.layoutMode = next;
+
+  const stage = $("stageContainer");
+  const editorPane = $("editorPane");
+  const previewPane = $("previewPane");
+  const resizer = $("paneResizer");
+  if (stage) {
+    stage.classList.remove("layout-split-lr", "layout-split-tb", "layout-editor-only", "layout-pdf-only");
+    stage.classList.add(`layout-${next}`);
+  }
+  if (editorPane && previewPane) {
+    if (next === "split-lr") {
+      editorPane.style.flex = "1 1 0%";
+      previewPane.style.flex = "1.06 1 0%";
+    } else if (next === "split-tb") {
+      previewPane.style.flex = "1.05 1 0%";
+      editorPane.style.flex = "1 1 0%";
+    } else {
+      editorPane.style.flex = "";
+      previewPane.style.flex = "";
+    }
+  }
+  if (resizer) {
+    resizer.title = next === "split-tb" ? "拖拽调整上方 PDF 与下方源码高度" : "拖拽调整左侧源码与右侧 PDF 宽度";
+  }
+  document.querySelectorAll("#layoutModeGroup .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.layout === next);
+  });
+  try {
+    localStorage.setItem("hachimitex_layout_mode", next);
+  } catch {}
+  if (!silent) {
+    const names = {
+      "split-lr": "左源码 / 右 PDF 分屏",
+      "split-tb": "上 PDF / 下源码分屏",
+      "editor-only": "仅源码专注模式",
+      "pdf-only": "仅 PDF 全屏阅读",
+    };
+    showToast(`已切换视图：${names[next]}`, 1800);
+  }
+}
+
+function broadcastPdfState() {
+  const src = state.lastBuild && state.lastBuild.source_build;
+  if (!src) return;
+  const theme = document.body.classList.contains("theme-dark") ? "dark" : "light";
+  const payload = {
+    type: "build_update",
+    projectName: (state.currentProject && state.currentProject.name) || "Hachimitex",
+    build: src,
+    stamp: state.buildStamp || Date.now(),
+    theme,
+  };
+  try {
+    localStorage.setItem("hachimitex_pdf_state", JSON.stringify(payload));
+  } catch {}
+  if (state.pdfChannel) {
+    try { state.pdfChannel.postMessage(payload); } catch {}
+  }
+}
+
+function broadcastForwardSync(sourceSync) {
+  if (!sourceSync || !sourceSync.ok) return;
+  if (state.pdfChannel) {
+    try { state.pdfChannel.postMessage({ type: "forward_sync", source: sourceSync }); } catch {}
+  }
+}
+
+async function handlePopoutMessage(msg) {
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "request_state") {
+    broadcastPdfState();
+    return;
+  }
+  if (msg.type === "inverse_sync") {
+    if (msg.file && msg.file !== state.currentFile) {
+      const targetExists = state.files.some((f) => f.path === msg.file && f.editable);
+      if (targetExists) {
+        if (state.dirty) await saveCurrentFile(true);
+        await loadFile(msg.file);
+      }
+    }
+    if (state.layoutMode === "pdf-only") {
+      applyLayoutMode("split-lr", { silent: true });
+    }
+    if (msg.translateAfter) {
+      await translateParagraph({ line: msg.line, useSelection: false });
+    } else {
+      jumpToLine(msg.line, { flash: true });
+      showToast(`已从独立 PDF 窗口定位至 ${msg.file || state.currentFile} 第 ${msg.line} 行`, 2200);
+    }
+  }
+}
+
+function setupPdfBroadcastChannel() {
+  window.__hachimitexFromPopout = (msg) => handlePopoutMessage(msg);
+  if (typeof BroadcastChannel === "undefined") return;
+  try {
+    state.pdfChannel = new BroadcastChannel("hachimitex_pdf_sync");
+    state.pdfChannel.onmessage = (ev) => handlePopoutMessage(ev.data);
+  } catch {}
+}
+
+function openPopoutPdfWindow() {
+  broadcastPdfState();
+  const win = window.open(
+    "/pdf-viewer.html",
+    "hachimitex_pdf_popout",
+    "width=860,height=980,resizable=yes,scrollbars=yes"
+  );
+  if (win) {
+    state.popoutWin = win;
+    try { win.focus(); } catch {}
+  }
+  setTimeout(() => broadcastPdfState(), 400);
+  showToast("已打开独立 PDF 预览窗口（每次编译自动实时刷新，支持双屏联动）", 3000);
+}
+
 function setupPaneResizer() {
   const resizer = $("paneResizer");
   const editorPane = $("editorPane");
@@ -3510,30 +3801,45 @@ function setupPaneResizer() {
   if (!resizer || !editorPane || !previewPane) return;
 
   let dragging = false;
-  let startX = 0;
-  let startEditorW = 0;
-  let startPreviewW = 0;
+  let isVertical = false;
+  let startPos = 0;
+  let startFirst = 0;
+  let startSecond = 0;
 
   resizer.addEventListener("mousedown", (e) => {
+    if (e.target.closest(".resizer-sync-btn")) return;
     e.preventDefault();
     dragging = true;
-    startX = e.clientX;
-    startEditorW = editorPane.getBoundingClientRect().width;
-    startPreviewW = previewPane.getBoundingClientRect().width;
+    isVertical = state.layoutMode === "split-tb";
+    startPos = isVertical ? e.clientY : e.clientX;
+    if (isVertical) {
+      // In split-tb: previewPane is on TOP (order: 1), editorPane is on BOTTOM (order: 3)
+      startFirst = previewPane.getBoundingClientRect().height;
+      startSecond = editorPane.getBoundingClientRect().height;
+      document.body.style.cursor = "row-resize";
+    } else {
+      startFirst = editorPane.getBoundingClientRect().width;
+      startSecond = previewPane.getBoundingClientRect().width;
+      document.body.style.cursor = "col-resize";
+    }
     resizer.classList.add("dragging");
-    document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
   });
 
   window.addEventListener("mousemove", (e) => {
     if (!dragging) return;
-    const dx = e.clientX - startX;
-    const total = startEditorW + startPreviewW;
-    const minW = 300;
-    const nextEditor = Math.max(minW, Math.min(total - minW, startEditorW + dx));
-    const ratio = nextEditor / total;
-    editorPane.style.flex = `${ratio.toFixed(4)} 1 0%`;
-    previewPane.style.flex = `${(1 - ratio).toFixed(4)} 1 0%`;
+    const delta = (isVertical ? e.clientY : e.clientX) - startPos;
+    const total = startFirst + startSecond;
+    const minSize = isVertical ? 170 : 300;
+    const nextFirst = Math.max(minSize, Math.min(total - minSize, startFirst + delta));
+    const ratio = nextFirst / total;
+    if (isVertical) {
+      previewPane.style.flex = `${ratio.toFixed(4)} 1 0%`;
+      editorPane.style.flex = `${(1 - ratio).toFixed(4)} 1 0%`;
+    } else {
+      editorPane.style.flex = `${ratio.toFixed(4)} 1 0%`;
+      previewPane.style.flex = `${(1 - ratio).toFixed(4)} 1 0%`;
+    }
   });
 
   window.addEventListener("mouseup", () => {
@@ -3619,6 +3925,10 @@ function bindEvents() {
     updateLineNumbers();
     updateAutocomplete();
     scheduleAnalyze();
+    scheduleAutoCompile();
+    if (window.HachimitexPro && typeof window.HachimitexPro.onCursorMoved === "function") {
+      window.HachimitexPro.onCursorMoved();
+    }
   });
   editor.addEventListener("scroll", () => {
     $("lineGutter").scrollTop = editor.scrollTop;
@@ -3631,6 +3941,9 @@ function bindEvents() {
   });
   editor.addEventListener("blur", () => setTimeout(closeAutocomplete, 120));
   editor.addEventListener("paste", (e) => {
+    if (window.HachimitexPro && typeof window.HachimitexPro.handleEditorPaste === "function") {
+      if (window.HachimitexPro.handleEditorPaste(e)) return;
+    }
     const items = e.clipboardData && e.clipboardData.items;
     if (!items || !state.currentFile.endsWith(".tex")) return;
     for (const item of items) {
@@ -3803,7 +4116,11 @@ function bindEvents() {
     }
     if ((e.metaKey || e.ctrlKey) && e.code === "KeyF") {
       e.preventDefault();
-      openFindBar(Boolean(e.altKey));
+      if (e.shiftKey && window.HachimitexPro && typeof window.HachimitexPro.openGlobalSearch === "function") {
+        window.HachimitexPro.openGlobalSearch();
+      } else {
+        openFindBar(Boolean(e.altKey));
+      }
     } else if (!IS_MAC && e.ctrlKey && !e.shiftKey && e.code === "KeyH") {
       e.preventDefault();
       openFindBar(true);
@@ -3822,6 +4139,12 @@ function bindEvents() {
     } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.code === "KeyO") {
       e.preventDefault();
       openProjectHubModal("papers");
+    } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.code === "KeyL") {
+      e.preventDefault();
+      window.HachimitexAgent?.toggleDrawer?.();
+    } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.code === "KeyI") {
+      e.preventDefault();
+      window.HachimitexAgent?.openInlineEdit?.();
     } else if ((e.metaKey || e.ctrlKey) && e.code === "Comma") {
       e.preventDefault();
       openSettingsModal();
@@ -3835,7 +4158,8 @@ function bindEvents() {
       e.preventDefault();
       translateParagraph();
     } else if (e.key === "Escape") {
-      if (state.acState.open) closeAutocomplete();
+      if (window.HachimitexAgent?.isInlineEditOpen?.()) window.HachimitexAgent.closeInlineEdit();
+      else if (state.acState.open) closeAutocomplete();
       else if (state.findState.open) closeFindBar();
       else closeParaTransCard();
     }
@@ -3843,12 +4167,12 @@ function bindEvents() {
 
   $("projectSelect").addEventListener("change", async (e) => {
     const val = e.target.value;
-    if (val && val.startsWith("cloud::")) {
-      const full = val.slice("cloud::".length);
-      const repo = (state.ghRepos || []).find((r) => (r.full_name || r.name) === full);
-      if (repo) {
+    if (val && val.startsWith("ws::")) {
+      const folder = val.slice("ws::".length);
+      const paper = (state.ghWorkspacePapers || []).find((p) => p.folder === folder);
+      if (paper) {
         try {
-          await openCloudRepoDirectly(repo);
+          await openWorkspacePaperDirectly(paper);
         } catch (err) {
           showToast(err.message, 4500);
           renderProjectSelector();
@@ -3893,6 +4217,11 @@ function bindEvents() {
       $("btnOpenFolder").click();
     });
   }
+  if ($("btnProjHubImportUrl")) {
+    $("btnProjHubImportUrl").addEventListener("click", () => {
+      importStandaloneRepoByUrl($("projHubImportUrl") ? $("projHubImportUrl").value : "", $("btnProjHubImportUrl"));
+    });
+  }
   if ($("btnProjHubSyncAll")) {
     $("btnProjHubSyncAll").addEventListener("click", async () => {
       const btn = $("btnProjHubSyncAll");
@@ -3902,18 +4231,18 @@ function bindEvents() {
         if (state.github && state.github.logged_in) {
           const syncRes = await api("POST", "/api/github/sync-all", {});
           await refreshProjects();
-          await refreshGitHubRepos({ silent: true });
+          await refreshGitHubRepos({ silent: true, syncLocal: true });
           renderProjectHubList();
           const pulled = (syncRes.pulled || []).length;
-          showToast(pulled > 0 ? `✅ 已同步 ${pulled} 篇本机云端论文并刷新云端列表` : "✅ 已刷新云端论文列表");
-          if (state.currentProject && (syncRes.pulled || []).includes(state.currentProject.name)) {
+          showToast(pulled > 0 ? `✅ 已同步云端空间并刷新全部论文` : "✅ 已刷新专属云端论文空间");
+          if (state.currentProject) {
             await loadFile(state.currentFile);
             await runCompile();
           }
         } else {
           await refreshProjects();
           renderProjectHubList();
-          showToast("已刷新本机项目列表（登录 GitHub 可同步云端论文）");
+          showToast("已刷新本机项目列表（登录 GitHub 可同步云端空间）");
         }
       } catch (err) {
         showToast(err.message, 3800);
@@ -4082,19 +4411,102 @@ function bindEvents() {
   });
 
   $("btnNewProject").addEventListener("click", () => {
+    if (window.HachimitexPro && typeof window.HachimitexPro.openTemplatesGallery === "function") {
+      window.HachimitexPro.openTemplatesGallery();
+      return;
+    }
     $("newProjName").value = "";
+    const loggedIn = Boolean(state.github && state.github.logged_in);
+    if ($("newProjSyncWsRow")) $("newProjSyncWsRow").classList.toggle("hidden", !loggedIn);
     openModal("modalNewProj");
   });
-  $("btnConfirmNewProj").addEventListener("click", async () => {
-    const res = await api("POST", "/api/projects/create", {
-      name: $("newProjName").value.trim() || "新建论文项目",
-      template_id: $("newProjTemplate").value,
+
+  // Auto-Compile toggle (1.5s idle debounce, persisted in localStorage)
+  if ($("chkAutoCompile")) {
+    try {
+      state.autoCompileEnabled = localStorage.getItem("hachimitex_auto_compile") === "1";
+    } catch {
+      state.autoCompileEnabled = false;
+    }
+    $("chkAutoCompile").checked = state.autoCompileEnabled;
+    if ($("lblAutoCompile")) {
+      $("lblAutoCompile").dataset.tip = state.autoCompileEnabled
+        ? "自动编译（停手 1.5 秒静默重编，不跳页）：已开启"
+        : "自动编译（停手 1.5 秒静默重编，不跳页）：已关闭";
+    }
+    $("chkAutoCompile").addEventListener("change", () => {
+      state.autoCompileEnabled = $("chkAutoCompile").checked;
+      try {
+        localStorage.setItem("hachimitex_auto_compile", state.autoCompileEnabled ? "1" : "0");
+      } catch {}
+      if ($("lblAutoCompile")) {
+        $("lblAutoCompile").dataset.tip = state.autoCompileEnabled
+          ? "自动编译（停手 1.5 秒静默重编，不跳页）：已开启"
+          : "自动编译（停手 1.5 秒静默重编，不跳页）：已关闭";
+      }
+      showToast(state.autoCompileEnabled ? "已开启自动编译（停手 1.5 秒自动更新 PDF，不跳页）" : "已关闭自动编译", 2400);
     });
-    closeModal("modalNewProj");
-    await refreshProjects();
-    await selectProject(res.project.id);
-    showToast(`已创建项目：${res.project.name}`);
-    await runCompile();
+  }
+
+  // Explicit mid-gutter bidirectional SyncTeX arrows
+  if ($("btnSyncForwardArrow")) {
+    $("btnSyncForwardArrow").addEventListener("click", (e) => {
+      e.stopPropagation();
+      syncTexToPdf();
+    });
+  }
+  if ($("btnSyncBackwardArrow")) {
+    $("btnSyncBackwardArrow").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const container = $("srcPages");
+      const wraps = container ? Array.from(container.querySelectorAll(".pdf-page-wrap")) : [];
+      if (!wraps.length) {
+        showToast(adaptShortcuts("请先在高清分页视图编译一次 PDF（⌘B），或双击 PDF 任意位置回源码"));
+        return;
+      }
+      const cRect = container.getBoundingClientRect();
+      const midY = cRect.top + cRect.height * 0.42;
+      const midX = cRect.left + cRect.width * 0.5;
+      let targetWrap = wraps[0];
+      let bestDist = Infinity;
+      for (const w of wraps) {
+        const r = w.getBoundingClientRect();
+        const dist = midY >= r.top && midY <= r.bottom ? 0 : Math.min(Math.abs(midY - r.top), Math.abs(midY - r.bottom));
+        if (dist < bestDist) {
+          bestDist = dist;
+          targetWrap = w;
+        }
+      }
+      const r = targetWrap.getBoundingClientRect();
+      const cy = Math.max(r.top + 30, Math.min(r.bottom - 30, midY));
+      const cx = Math.max(r.left + 30, Math.min(r.right - 30, midX));
+      syncPdfToTex(targetWrap, cx, cy, { translateAfter: false });
+    });
+  }
+  $("btnConfirmNewProj").addEventListener("click", async () => {
+    const btn = $("btnConfirmNewProj");
+    const loggedIn = Boolean(state.github && state.github.logged_in);
+    const syncWs = loggedIn && $("chkNewProjSyncWs") && $("chkNewProjSyncWs").checked;
+    btn.disabled = true;
+    btn.textContent = syncWs ? "创建并同步中…" : "创建中…";
+    try {
+      const res = await api("POST", "/api/projects/create", {
+        name: $("newProjName").value.trim() || "新建论文项目",
+        template_id: $("newProjTemplate").value,
+        sync_to_workspace: syncWs,
+      });
+      closeModal("modalNewProj");
+      await refreshProjects();
+      if (loggedIn) await refreshGitHubRepos({ silent: true });
+      await selectProject(res.project.id);
+      showToast(res.workspace_note ? `✅ ${res.workspace_note}` : `已创建项目：${res.project.name}`, 3600);
+      await runCompile();
+    } catch (err) {
+      showToast(`创建失败：${err.message}`, 4000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "创建项目";
+    }
   });
 
   // Persist toolbar compiler toggles
@@ -4115,7 +4527,12 @@ function bindEvents() {
   });
   $("engineSelect").addEventListener("change", saveCompilerPrefs);
 
-  // Preview mode & zoom & export
+  // Preview mode & zoom & export & Overleaf layout / Pop-out PDF
+  document.querySelectorAll("#layoutModeGroup .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => applyLayoutMode(b.dataset.layout));
+  });
+  if ($("btnPopoutPdf")) $("btnPopoutPdf").addEventListener("click", openPopoutPdfWindow);
+  if ($("btnPopoutPdfPane")) $("btnPopoutPdfPane").addEventListener("click", openPopoutPdfWindow);
   document.querySelectorAll("#previewModeGroup .seg-btn").forEach((b) => {
     b.addEventListener("click", () => switchPreviewMode(b.dataset.mode));
   });
@@ -4444,14 +4861,17 @@ function bindEvents() {
   $("btnGhLogout").addEventListener("click", async () => {
     const res = await api("POST", "/api/github/logout", {});
     state.github = res.github;
+    state.ghWorkspaceRepo = null;
+    state.ghWorkspacePapers = [];
     state.ghRepos = [];
     renderGitHubAccountUI();
+    renderProjectSelector();
     renderGitHubReposList();
     await refreshGitStatus();
     showToast("已退出 GitHub 登录");
   });
 
-  // One-click Auto-Create Private GitHub Repo & Initial Sync
+  // One-click Add Project to Dedicated Private Workspace (`hachimitex-workspace`)
   $("ghNewRepoName").addEventListener("input", () => {
     $("ghNewRepoName").dataset.userEdited = "1";
   });
@@ -4461,17 +4881,16 @@ function bindEvents() {
     const btn = $("btnGhAutoCreate");
     btn.disabled = true;
     const origLabel = btn.textContent;
-    btn.textContent = "正在创建并推送…";
+    btn.textContent = "正在加入并推送…";
     try {
       const res = await api(
         "POST",
-        `/api/projects/${encodeURIComponent(state.currentProject.id)}/github/create-and-sync`,
+        `/api/projects/${encodeURIComponent(state.currentProject.id)}/github/add-to-workspace`,
         {
-          repo_name: $("ghNewRepoName").value.trim(),
-          private: $("chkGhPrivate").checked,
+          folder_name: $("ghNewRepoName").value.trim(),
         }
       );
-      await Promise.all([refreshGitStatus(), refreshSnapshots()]);
+      await Promise.all([refreshProjects(), refreshGitStatus(), refreshSnapshots(), refreshGitHubRepos({ silent: true })]);
       $("syncStatusBox").textContent = res.message;
       showToast(`✅ ${res.message}`, 3600);
     } catch (err) {
@@ -4482,11 +4901,15 @@ function bindEvents() {
       btn.textContent = origLabel;
     }
   });
+  if ($("btnGhImportUrl")) {
+    $("btnGhImportUrl").addEventListener("click", () => {
+      importStandaloneRepoByUrl($("ghImportRepoUrl") ? $("ghImportRepoUrl").value : "", $("btnGhImportUrl"));
+    });
+  }
 
-  // Cloud Paper Library filters
-  $("ghRepoFilter").addEventListener("input", renderGitHubReposList);
-  $("chkGhOnlyHachi").addEventListener("change", renderGitHubReposList);
-  $("btnRefreshGhRepos").addEventListener("click", refreshGitHubRepos);
+  // Dedicated Cloud Workspace filters
+  if ($("ghRepoFilter")) $("ghRepoFilter").addEventListener("input", renderGitHubReposList);
+  if ($("btnRefreshGhRepos")) $("btnRefreshGhRepos").addEventListener("click", () => refreshGitHubRepos({ syncLocal: true }));
 
   // Native Git Sync buttons
   $("btnGitBind").addEventListener("click", async () => {
@@ -4769,7 +5192,22 @@ function executeCommandById(cmdId) {
     case "translate": return translateParagraph();
     case "bib": return openBibSearchModal();
     case "sidebar": return toggleSidebar();
+    case "layout_lr": return applyLayoutMode("split-lr");
+    case "layout_tb": return applyLayoutMode("split-tb");
+    case "layout_editor": return applyLayoutMode("editor-only");
+    case "layout_pdf": return applyLayoutMode("pdf-only");
+    case "popout_pdf": return openPopoutPdfWindow();
     case "export_zip": return $("btnExportZip").click();
+    case "global_search": return window.HachimitexPro?.openGlobalSearch?.();
+    case "vision_ocr": return window.HachimitexPro?.openVisionOcrModal?.();
+    case "history_diff": return window.HachimitexPro?.openHistoryDiffModal?.();
+    case "health_check": return window.HachimitexPro?.openHealthCheckModal?.();
+    case "templates_gallery": return window.HachimitexPro?.openTemplatesGallery?.();
+    case "zotero": return (openBibSearchModal(), switchBibModalTab("zotero"));
+    case "ai_drawer": return window.HachimitexAgent?.toggleDrawer?.();
+    case "inline_edit": return window.HachimitexAgent?.openInlineEdit?.();
+    case "autofix_loop": return window.HachimitexAgent?.runAutofixLoop?.();
+    case "research_agent": return window.HachimitexAgent?.openResearchMode?.();
     case "settings": return openSettingsModal();
     case "check_update": return openUpdateModal();
     case "api_guide": return openHelpModal("api");
@@ -4801,7 +5239,7 @@ function renderSettingsCommands() {
   const container = $("settingsCommandList");
   const ref = window.HACHIMITEX_REF;
   if (!container || !ref) return;
-  const runnable = new Set(["compile", "project_hub", "save", "undo", "redo", "find", "replace", "jump_pdf", "translate", "bib", "sidebar", "export_zip", "check_update", "api_guide", "tex_guide", "help"]);
+  const runnable = new Set(["compile", "project_hub", "save", "undo", "redo", "find", "replace", "global_search", "ai_drawer", "inline_edit", "autofix_loop", "research_agent", "vision_ocr", "history_diff", "health_check", "templates_gallery", "zotero", "jump_pdf", "translate", "bib", "sidebar", "layout_lr", "layout_tb", "layout_editor", "layout_pdf", "popout_pdf", "export_zip", "check_update", "api_guide", "tex_guide", "help"]);
   container.innerHTML = ref.COMMANDS.map(
     (c) => `
     <div class="ref-cmd-row">
@@ -5297,7 +5735,7 @@ function renderUpdateModal(errorMsg = "") {
   const btnRelaunch = $("btnRelaunchAfterUpdate");
   if (!curEl || !latEl || !badgeEl || !msgEl) return;
 
-  curEl.textContent = `v${state.appVersion || "0.3.7"}`;
+  curEl.textContent = `v${state.appVersion || "0.4.0"}`;
   if (btnCheck) btnCheck.disabled = state.checkingUpdate || state.applyingUpdate;
 
   if (state.checkingUpdate) {
@@ -5455,6 +5893,46 @@ async function relaunchApp() {
   }
   showToast("请手动关闭并重新打开 Hachimitex，新版本即刻生效", 4500);
 }
+
+window.HachimitexApp = {
+  state,
+  $,
+  api,
+  showToast,
+  escapeHtml,
+  adaptShortcuts,
+  openModal,
+  closeModal,
+  selectProject,
+  loadFile,
+  saveCurrentFile,
+  runCompile,
+  refreshProjects,
+  renderFileList,
+  jumpToLine,
+  applyTextPatch,
+  recordEditorHistory,
+  updateLineNumbers,
+  updateCursorPos,
+  runAnalyze,
+  scheduleAnalyze,
+  switchDrawerTab,
+  openBibSearchModal,
+  switchBibModalTab,
+  refreshProjectBibInfo,
+  insertCiteAtCursor,
+  insertSnippetAtCursor,
+  uploadAndInsertImageBlob,
+  readBlobAsDataURL,
+  renderBuildResults,
+  renderPdfPane,
+  broadcastPdfState,
+  refreshGitHubRepos,
+  refreshSnapshots,
+  syncTexToPdf,
+  applyLayoutMode,
+  getCursorLineCol,
+};
 
 window.__hachimitexOpenSettings = () => openSettingsModal("editor");
 window.__hachimitexOpenHelp = () => openHelpModal();

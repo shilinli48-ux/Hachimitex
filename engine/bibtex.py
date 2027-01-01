@@ -759,6 +759,7 @@ def parse_bib_entries(bib_text: str) -> List[Dict[str, str]]:
                 "year": _get_field("year"),
                 "venue": _get_field("booktitle") or _get_field("journal") or _get_field("publisher"),
                 "doi": _get_field("doi"),
+                "raw": m.group(0).strip(),
             }
         )
     return entries

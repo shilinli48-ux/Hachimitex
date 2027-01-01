@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.7)"
+        description: "Release tag (e.g. v0.4.0)"
         required: true
-        default: "v0.3.7"
+        default: "v0.4.0"
 
 permissions:
   contents: write
@@ -25,7 +25,7 @@ jobs:
       - name: Verify Python & JS syntax
         run: |
           python3 -m compileall -q engine desktop
-          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/math_render.js"); checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); print("JS_OK");'
+          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/math_render.js"); checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); checkSyntax("ui/pro_features.js"); checkSyntax("ui/ai_agent.js"); print("JS_OK");'
 
       - name: Download & combine Universal Tectonic engine (arm64 + x86_64)
         run: |
@@ -177,17 +177,22 @@ jobs:
             > 首次打开如遇 macOS 未签名拦截，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行 `xattr -cr /Applications/Hachimitex.app`。
           - **Windows (64位绿色便携版)**：下载 `Hachimitex-Windows-x64.zip`，解压到任意目录后双击 `Hachimitex.exe` 即可直接编译出 PDF（已内置 **Tectonic** 编译引擎 + **PyMuPDF** 高清分页渲染 + **纯 Python SyncTeX** 双向跳转，彻底免安装配置；如需完全离线编译复杂中文/学位模板，也支持自动识别本机 MiKTeX / TeX Live）。
 
-          ### 核心特性
-          - **段落互译离线公式渲染 & 大视野浮窗**：内置零依赖 MathML 渲染引擎，译文与原文中直接清晰显示行内/行间数学公式、分式、根号、求和积分、矩阵与引用标签；浮窗空间大幅扩容并支持一键展开与公式/源码切换，移除易误触的一键替换按钮
-          - **二级联动模型选择 & API 绑定加固**：选定服务商（DeepSeek / Gemini / 硅基流动 / OpenAI / Claude / OpenRouter / Ollama）后直接下拉挑选具体模型，支持一键在线拉取最新可用模型与本机 Ollama 模型；修复 Windows 64 位 DPAPI 加密与跨服务商配置隔离，自动清洗误粘前缀与路径，支持密钥显隐与错选服务商拦截
-          - **内置检查更新 & 秒级增量热更新**：支持在设置/帮助/菜单栏一键检查更新，小版本升级仅需拉取约 **285 KB** 的 `Hachimitex-HotUpdate.zip`，1 秒完成并保留全部本地项目、API Key 与登录状态，无需重新下载完整安装包
-          - **Overleaf 式云端 + 本机统一论文库（`⌘O`）**：登录 GitHub 后跨 Mac / Windows 直接看到所有云端论文，一键拉取打开（即使 Windows 未装 Git 也可自动下载源码包）
-          - **开箱免装 TeX 编译**：内置轻量级 Tectonic 引擎（按需自动缓存宏包），同时无缝兼容本机 XeLaTeX / pdfLaTeX / LuaLaTeX / BibTeX / Biber + 自动补全缺失宏包 + 实时 AST 诊断 + 内置 TeX 引擎安装引导
-          - 高清分页 PDF 预览 + 源码 ↔ PDF SyncTeX 双向跳转（无外置 synctex CLI 时自动启用内置纯 Python SyncTeX 解析器）
-          - 语法高亮 + 上下文智能补全（`\cite` / `\ref` / `\begin` / 插图 / 宏命令）
-          - `⌥+点击` / `⌥T` 单段 AST 保护翻译（绝不破坏公式与引用）+ 内置小白 API 配置教程（DeepSeek / Gemini / 硅基流动 / Ollama）+ `⌘K` 多源学术文献检索自动加 BibTeX
-          - `⌘V` 剪贴板截图直接保存插图 + `⌘F` 查找替换 + 精准去宏字数统计 + 交互式符号/语法/宏包速查手册
-          - GitHub 一键浏览器登录 + 自动创建私有同步仓库 + 编译自动保存后台同步 + 一键导出 arXiv 干净源码包（`.zip`）
+          ### v0.4.0 重大更新：AI 科研 Agent（「LaTeX 界的 Cursor」）+ 专用云端空间 + 全能科研工具箱
+          - **模块 A · AI 科研 Agent（`⌘L` 抽屉 + `⌘I` 行内改写）**：
+            - 右侧可折叠 AI 对话抽屉：支持 DeepSeek / Gemini / OpenAI / Claude / 硅基流动 / OpenRouter / Ollama 全协议真流式 SSE 吐字与实时 Token 仪表盘；支持 `@选区` / `@当前章节` / `@编译报错` / `@refs.bib` 精准引用上下文大幅省 Token
+            - **红删绿增 Diff 补丁卡片 & 行内改写浮条（`⌘I`）**：AI 改动可视化预览，支持单处/全部一键替换并重编，自动进入 `⌘Z` 撤销栈
+            - **自动修编译报错闭环（最多 3 轮自愈）**：编红时一键触发，Agent 自动先建快照 → 读 TeX 日志 → 补宏包/修源码 → 自动重编验证直到出 PDF
+            - **防幻觉真文献调研 Agent（🔍 调研写综述）**：写 Related Work 时强制先检索 DBLP / Crossref / arXiv / Semantic Scholar 真实论文写入 `.bib`，再对 `\cite{}` 做门禁校验，杜绝编造假文献
+            - **多模态拖图写代码**：公式/实验表截图直接拖进 AI 抽屉或 `⌘V` 粘贴即可转成可编译 `equation` / `booktabs` 三线表
+          - **模块 B · 隐私更安心的 GitHub 专用空间（`hachimitex-workspace`）**：
+            - 登录后默认只读写唯一的私有论文库 `hachimitex-workspace`（每篇论文一个文件夹），彻底不扫描、不展示用户其他代码仓库；同时保留「高级」独立仓库导入/绑定入口兼容已有独立库与合作者共享
+          - **模块 C · 全面追平并超越 Overleaf 的高频写作效率**：
+            - **公式即时悬浮预览 + Excel 粘贴秒转三线表**：光标停在公式上毫秒级本地预览（零 Token），Excel / 网页表格 `⌘V` 直接转 `booktabs` 三线表
+            - **审稿大修神器（可视化 Diff + 红删蓝增 `latexdiff` PDF）**：对比快照/Git 历史并支持按段还原，一键编译红删蓝增审稿对比 PDF（内置纯 Python 学术 Diff 引擎，免装 Perl）
+            - **完整多文件长论文管理**：`⇧⌘F` 跨文件全局查找替换、文件树右键管理/切换主编译文件（`main` / `appendix` / `rebuttal`）、拖拽导入、点击图片大图预览
+            - **丝滑自动编译 + 锁住 PDF 滚动位置 + 四种分屏 + 独立 PDF 窗口 + 中缝 `→`/`←` 跳转按钮**：停手 1.5 秒后台重编不跳回第 1 页、报错保留上一版 PDF 不白屏，支持副屏弹出实时同步 PDF 窗口
+            - **11 套顶会/期刊可视化模板广场 + 投稿前一键「论文体检」+ 非侵入式批注 / TODO + Zotero 本地一键同步**
+          - **已装老版本（v0.3.5+）秒级热更新**：直接在软件内点「检查更新」，拉取约 300 KB 的 `Hachimitex-HotUpdate.zip` 1 秒原地升级，所有本地项目、API Key 与登录状态自动保留。
           EOF
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

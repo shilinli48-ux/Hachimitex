@@ -1643,21 +1643,21 @@ A & B & C \\
             data_dir.mkdir(parents=True, exist_ok=True)
 
             # 2. Valid hot-update installs atomically into data_dir/app_override
-            res_ok = apply_hot_update_bytes(make_hot_zip("0.3.9"), data_dir, expected_version="0.3.9")
+            res_ok = apply_hot_update_bytes(make_hot_zip("9.9.1"), data_dir, expected_version="9.9.1")
             self.assertTrue(res_ok["ok"])
-            self.assertEqual(res_ok["installed_version"], "0.3.9")
-            self.assertEqual(read_override_version(data_dir), "0.3.9")
+            self.assertEqual(res_ok["installed_version"], "9.9.1")
+            self.assertEqual(read_override_version(data_dir), "9.9.1")
             self.assertTrue((get_override_dir(data_dir) / "engine" / "server.py").is_file())
 
-            # 3. Broken Python syntax in a newer zip is rejected AND preserves previous v0.3.9 override!
+            # 3. Broken Python syntax in a newer zip is rejected AND preserves previous v9.9.1 override!
             with self.assertRaises(SyntaxError):
-                apply_hot_update_bytes(make_hot_zip("0.4.0", bad_syntax=True), data_dir, expected_version="0.4.0")
-            self.assertEqual(read_override_version(data_dir), "0.3.9")
+                apply_hot_update_bytes(make_hot_zip("9.9.2", bad_syntax=True), data_dir, expected_version="9.9.2")
+            self.assertEqual(read_override_version(data_dir), "9.9.1")
 
-            # 4. Incomplete zip missing UI is rejected AND preserves previous v0.3.9 override!
+            # 4. Incomplete zip missing UI is rejected AND preserves previous v9.9.1 override!
             with self.assertRaises(ValueError):
-                apply_hot_update_bytes(make_hot_zip("0.4.1", omit_ui=True), data_dir, expected_version="0.4.1")
-            self.assertEqual(read_override_version(data_dir), "0.3.9")
+                apply_hot_update_bytes(make_hot_zip("9.9.3", omit_ui=True), data_dir, expected_version="9.9.3")
+            self.assertEqual(read_override_version(data_dir), "9.9.1")
 
             # 5. win_app._activate_hot_override_if_newer activates strictly newer override & ignores older ones
             spec = importlib.util.spec_from_file_location("_test_win_app", ROOT / "desktop" / "win_app.py")
@@ -1847,6 +1847,576 @@ A & B & C \\
                 ds_ids = [m["id"] for m in ds_res["models"]]
                 self.assertIn("deepseek-chat", ds_ids)
                 self.assertNotIn("text-embedding-3-small", ds_ids)
+
+    def test_24_single_workspace_repo_and_pdf_viewer(self) -> None:
+        """Verify single hachimitex-workspace private repo flow (zero /user/repos scan), cross-device open, and /pdf-viewer.html."""
+        import io
+        import subprocess
+        from unittest import mock
+        from engine.github_sync import GitHubClient, WORKSPACE_MANIFEST_FILE, WORKSPACE_REPO_NAME
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # 1. Create a real bare remote simulating <owner>/hachimitex-workspace.git with initial main commit
+            bare_ws = tmp_path / "hachimitex-workspace.git"
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(bare_ws)], check=True, capture_output=True)
+            seed_dir = tmp_path / "seed_ws"
+            subprocess.run(["git", "clone", str(bare_ws), str(seed_dir)], check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=str(seed_dir), check=True)
+            subprocess.run(["git", "config", "user.email", "tester@example.com"], cwd=str(seed_dir), check=True)
+            (seed_dir / "README.md").write_text("# Hachimitex Workspace\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=str(seed_dir), check=True)
+            subprocess.run(["git", "commit", "-m", "init workspace"], cwd=str(seed_dir), check=True, capture_output=True)
+            subprocess.run(["git", "push", "-u", "origin", "main"], cwd=str(seed_dir), check=True, capture_output=True)
+
+            fake_repo = {
+                "id": 999,
+                "name": WORKSPACE_REPO_NAME,
+                "full_name": f"alice/{WORKSPACE_REPO_NAME}",
+                "owner": "alice",
+                "private": True,
+                "description": "Synced by Hachimitex — Dedicated Cloud Paper Workspace",
+                "clone_url": str(bare_ws),
+                "html_url": f"https://github.com/alice/{WORKSPACE_REPO_NAME}",
+                "default_branch": "main",
+                "created": False,
+            }
+
+            # Device 1 (Mac): sign in, add ieee_conference into single hachimitex-workspace repo!
+            ctx1 = AppContext(ROOT, tmp_path / "device1", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx1.store.save_github_session("gho_fake_token_1234", {"login": "alice", "name": "Alice"})
+
+            with mock.patch.object(GitHubClient, "ensure_workspace_repo", return_value=fake_repo), \
+                 mock.patch.object(GitHubClient, "list_repos", side_effect=AssertionError("Must NEVER scan /user/repos!")), \
+                 mock.patch.object(GitHubClient, "list_workspace_papers", return_value=[]):
+                add_res = ctx1.store.github_add_project_to_workspace("ieee_conference", folder_name="ieee-paper")
+                self.assertTrue(add_res["ok"])
+                self.assertEqual(add_res["folder"], "ieee-paper")
+                st1 = ctx1.store.git_status("ieee_conference")
+                self.assertTrue(st1["is_workspace"])
+                self.assertEqual(st1["workspace_folder"], "ieee-paper")
+                self.assertTrue((ctx1.store.workspace_repo_dir / WORKSPACE_MANIFEST_FILE).is_file())
+
+            # Device 2 (Windows): fresh appdata opens `ieee-paper` directly from the same single workspace repo!
+            ctx2 = AppContext(ROOT, tmp_path / "device2", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx2.store.save_github_session("gho_fake_token_1234", {"login": "alice", "name": "Alice"})
+
+            with mock.patch.object(GitHubClient, "ensure_workspace_repo", return_value=fake_repo), \
+                 mock.patch.object(GitHubClient, "list_repos", side_effect=AssertionError("Must NEVER scan /user/repos!")), \
+                 mock.patch.object(
+                     GitHubClient,
+                     "list_workspace_papers",
+                     return_value=[{"folder": "ieee-paper", "name": "IEEE 会议论文", "main_file": "main.tex", "file_count": 2, "has_tex": True}],
+                 ):
+                ws_info = ctx2.store.github_get_workspace(sync_local=True)
+                self.assertTrue(ws_info["ok"])
+                self.assertEqual(len(ws_info["papers"]), 1)
+                self.assertIsNone(ws_info["papers"][0]["local_project_id"])
+
+                open_res = ctx2.store.github_open_workspace_paper("ieee-paper", display_name="IEEE 会议论文")
+                self.assertTrue(open_res["ok"])
+                p2 = open_res["project"]
+                self.assertTrue((Path(str(p2["path"])) / str(p2["main_file"])).is_file())
+
+            # 3. Verify HTTP GET /pdf-viewer.html serves the pop-out PDF viewer cleanly
+            handler_cls = make_handler(ctx1)
+            raw_req = b"GET /pdf-viewer.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+
+            class _FakeSocket:
+                def __init__(self, payload: bytes) -> None:
+                    self._in = io.BytesIO(payload)
+                    self._out = io.BytesIO()
+
+                def makefile(self, mode: str, *args, **kwargs):
+                    return self._in if "r" in mode else self._out
+
+                def sendall(self, data: bytes) -> None:
+                    self._out.write(data)
+
+                def close(self) -> None:
+                    pass
+
+            sock = _FakeSocket(raw_req)
+            handler_cls(sock, ("127.0.0.1", 0), None)
+            head, _, payload = sock._out.getvalue().partition(b"\r\n\r\n")
+            self.assertEqual(int(head.splitlines()[0].decode().split()[1]), 200)
+            self.assertIn(b"hachimitex_pdf_sync", payload)
+
+    def test_25_pro_features_suite(self) -> None:
+        """Verify all v0.4.0 pro features: 11 templates, health check, visual diff + latexdiff, Zotero, Vision OCR, multi-file, global search/replace, and comments."""
+        import base64
+        import io
+        import sqlite3
+        import struct
+        import zlib
+        from unittest import mock
+        from engine.diff_tools import compute_visual_diff, generate_latexdiff_tex
+        from engine.health_check import run_paper_health_check
+        from engine.llm import LLMClient, LLMConfig
+        from engine.templates import TEMPLATES
+        from engine.zotero import read_external_bib_file, read_zotero_sqlite
+
+        def make_png(w: int, h: int) -> bytes:
+            ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+            def chunk(ctype: bytes, data: bytes) -> bytes:
+                return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+            raw = b"\x00" + b"\x00" * (w * 3)
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw * h)) + chunk(b"IEND", b"")
+
+        # 1. Templates gallery metadata (>= 11 templates including multi-file CVPR)
+        self.assertGreaterEqual(len(TEMPLATES), 11)
+        self.assertIn("cvpr_paper", TEMPLATES)
+        self.assertIn("neurips_paper", TEMPLATES)
+        self.assertIn("beamer_slides", TEMPLATES)
+        self.assertIn("rebuttal_letter", TEMPLATES)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Type: application/json\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"\r\n"
+                ).encode("utf-8")
+
+                class _FakeSock:
+                    def __init__(self) -> None:
+                        self._in = io.BytesIO(req_head + raw_body)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSock()
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                head, _, payload = sock._out.getvalue().partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode().split()[1])
+                return status_code, payload
+
+            # Create multi-file CVPR project over HTTP
+            code, raw = invoke("POST", "/api/projects/create", {"name": "CVPR_Test", "template_id": "cvpr_paper"})
+            self.assertEqual(code, 200)
+            proj = json.loads(raw.decode())["project"]
+            pid = proj["id"]
+            pdir = Path(str(proj["path"]))
+            self.assertTrue((pdir / "sec" / "intro.tex").is_file())
+            self.assertTrue((pdir / "sec" / "experiments.tex").is_file())
+
+            # 2. Multi-file ops: mkdir, upload-file (low-res PNG), raw GET, rename, set-main, delete
+            code, _ = invoke("POST", f"/api/projects/{pid}/mkdir", {"rel_path": "figures"})
+            self.assertEqual(code, 200)
+            tiny_png = make_png(200, 150)
+            b64_png = "data:image/png;base64," + base64.b64encode(tiny_png).decode("ascii")
+            code, raw = invoke("POST", f"/api/projects/{pid}/upload-file", {"rel_path": "figures/small.png", "data_base64": b64_png})
+            self.assertEqual(code, 200)
+            code, raw_img = invoke("GET", f"/api/projects/{pid}/raw?path=figures/small.png")
+            self.assertEqual(code, 200)
+            self.assertEqual(raw_img, tiny_png)
+
+            code, _ = invoke("PUT", f"/api/projects/{pid}/file", {"path": "appendix.tex", "content": "\\documentclass{article}\\begin{document}App\\end{document}\n"})
+            self.assertEqual(code, 200)
+            code, raw = invoke("POST", f"/api/projects/{pid}/set-main", {"main_file": "appendix.tex"})
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(raw.decode())["project"]["main_file"], "appendix.tex")
+            code, _ = invoke("POST", f"/api/projects/{pid}/set-main", {"main_file": "main.tex"})
+            self.assertEqual(code, 200)
+            code, raw = invoke("POST", f"/api/projects/{pid}/file/rename", {"old_path": "appendix.tex", "new_path": "sec/appendix.tex"})
+            self.assertEqual(code, 200)
+            self.assertTrue((pdir / "sec" / "appendix.tex").is_file())
+            code, _ = invoke("POST", f"/api/projects/{pid}/file/delete", {"path": "sec/appendix.tex"})
+            self.assertEqual(code, 200)
+            self.assertFalse((pdir / "sec" / "appendix.tex").exists())
+
+            # 3. Cross-file global search & replace-all (with automatic safety snapshot!)
+            code, raw = invoke("POST", f"/api/projects/{pid}/search", {"query": "Reconstruction"})
+            self.assertEqual(code, 200)
+            sres = json.loads(raw.decode())
+            self.assertGreaterEqual(sres["total_matches"], 1)
+
+            code, raw = invoke("POST", f"/api/projects/{pid}/replace-all", {"query": "Reconstruction", "replacement": "Neural Synthesis"})
+            self.assertEqual(code, 200)
+            rres = json.loads(raw.decode())
+            self.assertGreaterEqual(rres["total_replacements"], 1)
+            self.assertIn("Neural Synthesis", (pdir / "main.tex").read_text(encoding="utf-8"))
+
+            # 4. Pre-submission paper health check
+            (pdir / "sec" / "intro.tex").write_text(
+                "\\section{Introduction}\n"
+                "See Fig.~\\ref{fig:missing} and \\cite{missing2027}.\n"
+                "% TODO: finish ablation study\n"
+                "Value is ??? here.\n"
+                "\\begin{figure}\\label{fig:unused_lbl}\\end{figure}\n",
+                encoding="utf-8",
+            )
+            fake_log = "Overfull \\hbox (24.5pt too wide) in paragraph at lines 12--15\n"
+            hc = run_paper_health_check(pdir, "main.tex", compile_log=fake_log)
+            cats = {i["category"] for i in hc["issues"]}
+            self.assertIn("broken_ref", cats)
+            self.assertIn("broken_cite", cats)
+            self.assertIn("unused_label", cats)
+            self.assertIn("draft", cats)
+            self.assertIn("overfull", cats)
+            self.assertIn("low_res_image", cats)
+            self.assertLess(hc["score"], 85)
+
+            code, raw = invoke("POST", f"/api/projects/{pid}/health-check", {"compile_log": fake_log})
+            self.assertEqual(code, 200)
+            self.assertLess(json.loads(raw.decode())["score"], 85)
+
+            # 5. Visual diff + Python latexdiff fallback + /history + /diff HTTP
+            old_tex = "\\documentclass{article}\n\\begin{document}\nOld sentence here.\nKeep line.\n\\end{document}\n"
+            new_tex = "\\documentclass{article}\n\\begin{document}\nNew improved sentence here.\nKeep line.\nAdded conclusion.\n\\end{document}\n"
+            vd = compute_visual_diff(old_tex, new_tex)
+            self.assertGreaterEqual(vd["added_lines"], 2)
+            self.assertGreaterEqual(vd["removed_lines"], 1)
+            self.assertTrue(len(vd["hunks"]) >= 1)
+
+            with mock.patch("engine.diff_tools.shutil.which", return_value=None):
+                diff_tex, diff_eng = generate_latexdiff_tex(old_tex, new_tex)
+                self.assertEqual(diff_eng, "builtin-pydiff")
+                self.assertIn("\\DIFadd{", diff_tex)
+                self.assertIn("\\DIFdel{", diff_tex)
+
+            code, raw = invoke("GET", f"/api/projects/{pid}/history")
+            self.assertEqual(code, 200)
+            hist = json.loads(raw.decode())
+            self.assertGreaterEqual(len(hist["snapshots"]), 1)
+            snap_id = hist["snapshots"][0]["id"]
+            code, raw = invoke("POST", f"/api/projects/{pid}/diff", {"source_kind": "snapshot", "ref_id": snap_id, "file": "main.tex"})
+            self.assertEqual(code, 200)
+            self.assertGreaterEqual(json.loads(raw.decode())["hunk_count"], 1)
+
+            # 6. Non-intrusive SQLite comments + inline TODO scan
+            code, raw = invoke("POST", f"/api/projects/{pid}/comments", {"file_path": "sec/intro.tex", "line": 2, "quote": "See Fig", "note": "补充消融实验对比"})
+            self.assertEqual(code, 200)
+            cid = json.loads(raw.decode())["comment"]["id"]
+            code, raw = invoke("GET", f"/api/projects/{pid}/comments")
+            self.assertEqual(code, 200)
+            cdata = json.loads(raw.decode())
+            self.assertEqual(len(cdata["comments"]), 1)
+            self.assertGreaterEqual(len(cdata["inline_todos"]), 1)
+            code, _ = invoke("POST", f"/api/projects/{pid}/comments/{cid}/toggle", {})
+            self.assertEqual(code, 200)
+            code, _ = invoke("POST", f"/api/projects/{pid}/comments/{cid}/delete", {})
+            self.assertEqual(code, 200)
+            code, raw = invoke("GET", f"/api/projects/{pid}/comments")
+            self.assertEqual(len(json.loads(raw.decode())["comments"]), 0)
+
+            # 7. Zotero SQLite safe reader & external .bib sync
+            zot_db = tmp_path / "zotero.sqlite"
+            zconn = sqlite3.connect(str(zot_db))
+            zconn.executescript(
+                """
+                CREATE TABLE itemTypes (itemTypeID INTEGER PRIMARY KEY, typeName TEXT);
+                CREATE TABLE items (itemID INTEGER PRIMARY KEY, itemTypeID INTEGER, dateModified TEXT);
+                CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY);
+                CREATE TABLE fields (fieldID INTEGER PRIMARY KEY, fieldName TEXT);
+                CREATE TABLE itemDataValues (valueID INTEGER PRIMARY KEY, value TEXT);
+                CREATE TABLE itemData (itemID INTEGER, fieldID INTEGER, valueID INTEGER);
+                CREATE TABLE creators (creatorID INTEGER PRIMARY KEY, firstName TEXT, lastName TEXT);
+                CREATE TABLE itemCreators (itemID INTEGER, creatorID INTEGER, orderIndex INTEGER);
+                CREATE TABLE collections (collectionID INTEGER PRIMARY KEY, collectionName TEXT);
+                CREATE TABLE collectionItems (collectionID INTEGER, itemID INTEGER);
+
+                INSERT INTO itemTypes VALUES (1, 'conferencePaper');
+                INSERT INTO items VALUES (10, 1, '2026-01-01 00:00:00');
+                INSERT INTO fields VALUES (1, 'title'), (2, 'date'), (3, 'proceedingsTitle'), (4, 'extra');
+                INSERT INTO itemDataValues VALUES (1, 'Deep Residual Learning'), (2, '2016'), (3, 'CVPR'), (4, 'Citation Key: he2016resnet');
+                INSERT INTO itemData VALUES (10, 1, 1), (10, 2, 2), (10, 3, 3), (10, 4, 4);
+                INSERT INTO creators VALUES (1, 'Kaiming', 'He');
+                INSERT INTO itemCreators VALUES (10, 1, 0);
+                INSERT INTO collections VALUES (1, 'Vision Backbones');
+                INSERT INTO collectionItems VALUES (1, 10);
+                """
+            )
+            zconn.commit()
+            zconn.close()
+
+            zres = read_zotero_sqlite(zot_db)
+            self.assertTrue(zres["ok"])
+            self.assertEqual(len(zres["entries"]), 1)
+            self.assertEqual(zres["entries"][0]["key"], "he2016resnet")
+            self.assertTrue(any(c["name"] == "Vision Backbones" for c in zres["collections"]))
+
+            code, raw = invoke("POST", f"/api/projects/{pid}/zotero/sync", {"bib_file": "refs.bib", "entries": zres["entries"]})
+            self.assertEqual(code, 200)
+            sdata = json.loads(raw.decode())
+            self.assertEqual(sdata["added"], 1)
+            self.assertIn("he2016resnet", (pdir / "refs.bib").read_text(encoding="utf-8"))
+
+            ext_bib = read_external_bib_file(pdir / "refs.bib")
+            self.assertTrue(ext_bib["ok"])
+            self.assertTrue(any(it["key"] == "he2016resnet" for it in ext_bib["entries"]))
+
+            # 8. Vision OCR client tests (demo guard, DeepSeek text-only guard, mocked Gemini multimodal)
+            demo_client = LLMClient(LLMConfig(provider="demo"))
+            with self.assertRaises(RuntimeError) as ctx_demo:
+                demo_client.vision_ocr(b64_png, mode="formula")
+            self.assertIn("Gemini", str(ctx_demo.exception))
+
+            ds_client = LLMClient(LLMConfig(provider="deepseek", api_key="sk-test", model="deepseek-chat"))
+            with self.assertRaises(RuntimeError) as ctx_ds:
+                ds_client.vision_ocr(b64_png, mode="formula")
+            self.assertIn("DeepSeek", str(ctx_ds.exception))
+
+            gem_client = LLMClient(LLMConfig(provider="gemini", api_key="AIza-fake", model="gemini-2.5-flash"))
+            fake_gem_resp = {"candidates": [{"content": {"parts": [{"text": "```latex\n\\mathcal{L} = \\sum_{i=1}^{N} (y_i - \\hat{y}_i)^2\n```"}]}}]}
+            with mock.patch.object(gem_client, "_http_post_json", return_value=fake_gem_resp):
+                gem_ocr = gem_client.vision_ocr(b64_png, mode="formula")
+                self.assertEqual(gem_ocr["latex"], "\\mathcal{L} = \\sum_{i=1}^{N} (y_i - \\hat{y}_i)^2")
+
+    def test_26_ai_cursor_agent_suite(self) -> None:
+        """Verify Module A ('Cursor for LaTeX'): streaming SSE + usage, @context slicing, Diff patches, anti-hallucination Related Work, ⌘I inline edit, multimodal image-to-code, and 3-round self-healing compile loop."""
+        import base64
+        import io
+        from unittest import mock
+        from engine.agent import (
+            apply_patch_to_text,
+            build_agent_context,
+            extract_current_section,
+            parse_patches,
+            validate_citations_against_bib,
+        )
+        from engine.llm import LLMClient, LLMConfig
+
+        # 1. Targeted @section slicing (only sends active section, never unrelated sections!)
+        doc = (
+            "\\documentclass{article}\n\\begin{document}\n"
+            "\\section{Introduction}\nIntro content alpha.\n\n"
+            "\\section{Method}\nMethod line 1.\nMethod line 2.\n\n"
+            "\\section{Conclusion}\nFinal remarks.\n\\end{document}\n"
+        )
+        sec = extract_current_section(doc, cursor_line=6)
+        self.assertEqual(sec["title"], "Method")
+        self.assertIn("Method line 1.", str(sec["text"]))
+        self.assertNotIn("Intro content alpha.", str(sec["text"]))
+        self.assertNotIn("Final remarks.", str(sec["text"]))
+
+        # 2. Patch parsing & exact + fuzzy application
+        sample_reply = (
+            "已优化该段学术表达：\n"
+            '<hachimitex_patch file="main.tex" reason="润色 Method 句子">\n'
+            "<<<SEARCH\n  Method line 1.\n===\nWe propose a principled formulation.\n>>>REPLACE\n"
+            "</hachimitex_patch>"
+        )
+        patches = parse_patches(sample_reply, default_file="main.tex")
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(patches[0]["reason"], "润色 Method 句子")
+        updated, ok, how = apply_patch_to_text(doc, str(patches[0]["search"]), str(patches[0]["replace"]))
+        self.assertTrue(ok)
+        self.assertEqual(how, "fuzzy_lines")
+        self.assertIn("We propose a principled formulation.", updated)
+
+        # 3. Anti-hallucination citation gate strips fake keys while keeping real keys
+        cleaned_tex, stripped = validate_citations_against_bib(
+            "Prior work~\\cite{vaswani2017, fakeHallucinated2099} and \\cite{onlyFake2099} studied this.",
+            {"vaswani2017"},
+        )
+        self.assertEqual(stripped, ["fakeHallucinated2099", "onlyFake2099"])
+        self.assertIn("\\cite{vaswani2017}", cleaned_tex)
+        self.assertNotIn("fakeHallucinated2099", cleaned_tex)
+        self.assertNotIn("onlyFake2099", cleaned_tex)
+
+        # 4. Streaming LLM client (mocked OpenAI + Gemini + Claude SSE with exact token usage)
+        oa_client = LLMClient(LLMConfig(provider="deepseek", api_key="sk-fake", model="deepseek-chat"))
+        oa_lines = [
+            json.dumps({"choices": [{"delta": {"content": "<think>internal</think>Hello "}}]}),
+            json.dumps({"choices": [{"delta": {"content": "LaTeX!"}}]}),
+            json.dumps({"choices": [], "usage": {"prompt_tokens": 42, "completion_tokens": 11, "total_tokens": 53}}),
+        ]
+        with mock.patch.object(oa_client, "_http_post_sse_lines", return_value=iter(oa_lines)):
+            evs = list(oa_client.chat_messages_stream("sys", [{"role": "user", "content": "hi"}]))
+            text_out = "".join(str(v) for k, v in evs if k == "delta")
+            usage = [v for k, v in evs if k == "usage"][0]
+            self.assertEqual(text_out, "Hello LaTeX!")
+            self.assertEqual(usage["total_tokens"], 53)
+            self.assertFalse(usage["estimated"])
+
+        gem_client = LLMClient(LLMConfig(provider="gemini", api_key="AIza-fake", model="gemini-2.5-flash"))
+        gem_lines = [
+            json.dumps({"candidates": [{"content": {"parts": [{"text": "Gemini "}]}}]}),
+            json.dumps({
+                "candidates": [{"content": {"parts": [{"text": "Streams!"}]}}],
+                "usageMetadata": {"promptTokenCount": 30, "candidatesTokenCount": 9, "totalTokenCount": 39},
+            }),
+        ]
+        with mock.patch.object(gem_client, "_http_post_sse_lines", return_value=iter(gem_lines)):
+            evs = list(gem_client.chat_messages_stream("sys", [{"role": "user", "content": "hi"}]))
+            self.assertEqual("".join(str(v) for k, v in evs if k == "delta"), "Gemini Streams!")
+            self.assertEqual([v for k, v in evs if k == "usage"][0]["total_tokens"], 39)
+
+        cl_client = LLMClient(LLMConfig(provider="claude", api_key="sk-ant-fake", model="claude-sonnet-4-5"))
+        cl_lines = [
+            json.dumps({"type": "message_start", "message": {"usage": {"input_tokens": 25}}}),
+            json.dumps({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Claude OK"}}),
+            json.dumps({"type": "message_delta", "usage": {"output_tokens": 7}}),
+        ]
+        with mock.patch.object(cl_client, "_http_post_sse_lines", return_value=iter(cl_lines)):
+            evs = list(cl_client.chat_messages_stream("sys", [{"role": "user", "content": "hi"}]))
+            self.assertEqual("".join(str(v) for k, v in evs if k == "delta"), "Claude OK")
+            self.assertEqual([v for k, v in evs if k == "usage"][0]["total_tokens"], 32)
+
+        # 5. HTTP SSE tests: Grounded Related Work Agent + Multimodal Image + ⌘I Inline Edit + 3-Round Autofix Loop
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Type: application/json\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"\r\n"
+                ).encode("utf-8")
+
+                class _FakeSock:
+                    def __init__(self) -> None:
+                        self._in = io.BytesIO(req_head + raw_body)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSock()
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                head, _, payload = sock._out.getvalue().partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode().split()[1])
+                return status_code, payload
+
+            def parse_sse(raw_bytes: bytes):
+                events = []
+                cur_ev = "message"
+                for ln in raw_bytes.decode("utf-8", errors="replace").splitlines():
+                    if ln.startswith("event:"):
+                        cur_ev = ln[6:].strip()
+                    elif ln.startswith("data:"):
+                        events.append((cur_ev, json.loads(ln[5:].strip())))
+                return events
+
+            # 5a. Grounded Research Agent writes real paper to refs.bib & strips hallucinated cite key!
+            fake_search_res = {
+                "results": [
+                    {
+                        "title": "Attention Is All You Need",
+                        "authors": ["Ashish Vaswani", "Noam Shazeer"],
+                        "year": "2017",
+                        "venue": "NeurIPS",
+                        "doi": "10.48550/arXiv.1706.03762",
+                        "url": "https://arxiv.org/abs/1706.03762",
+                        "cite_key": "vaswani2017attention",
+                        "bibtex": "@inproceedings{vaswani2017attention,\n  title={Attention Is All You Need},\n  author={Vaswani, Ashish and Shazeer, Noam},\n  booktitle={NeurIPS},\n  year={2017}\n}",
+                    }
+                ]
+            }
+            fake_llm_stream = [
+                (
+                    "delta",
+                    "已基于真实检索文献撰写 Related Work：\n"
+                    '<hachimitex_patch file="main.tex" reason="添加 Related Work">\n'
+                    "<<<SEARCH\n\n===\n"
+                    "\\section{Related Work}\nTransformers~\\cite{vaswani2017attention, fakeHallucinated2099} revolutionized NLP.\n"
+                    ">>>REPLACE\n</hachimitex_patch>",
+                ),
+                ("usage", {"prompt_tokens": 120, "completion_tokens": 60, "total_tokens": 180, "estimated": False, "mode": "gemini:test"}),
+            ]
+
+            with mock.patch("engine.agent.search_papers", return_value=fake_search_res), \
+                 mock.patch.object(LLMClient, "chat_messages_stream", return_value=iter(fake_llm_stream)):
+                code, raw = invoke(
+                    "POST",
+                    "/api/ai/agent/stream",
+                    {
+                        "project_id": "ieee_conference",
+                        "current_file": "main.tex",
+                        "source": doc,
+                        "cursor_line": 6,
+                        "selection": "",
+                        "messages": [{"role": "user", "content": "Write Related Work on Transformer architectures"}],
+                        "contexts": ["section", "bib"],
+                        "mode": "research",
+                    },
+                )
+            self.assertEqual(code, 200)
+            sse_evs = parse_sse(raw)
+            ev_names = [e[0] for e in sse_evs]
+            self.assertIn("tool_done", ev_names)
+            self.assertIn("done", ev_names)
+            done_payload = [d for e, d in sse_evs if e == "done"][0]
+            self.assertEqual(done_payload["verified_papers"], 1)
+            self.assertIn("fakeHallucinated2099", done_payload["hallucinated_keys_stripped"])
+            patch_rep = done_payload["patches"][0]["replace"]
+            self.assertIn("vaswani2017attention", patch_rep)
+            self.assertNotIn("fakeHallucinated2099", patch_rep)
+
+            # Verify real BibTeX was actually written to project refs.bib!
+            proj_dir = Path(str(ctx.store.get_project("ieee_conference")["path"]))
+            self.assertIn("vaswani2017attention", (proj_dir / "refs.bib").read_text(encoding="utf-8"))
+
+            # 5b. ⌘I Inline Edit endpoint
+            code, raw = invoke(
+                "POST",
+                "/api/ai/inline-edit",
+                {
+                    "current_file": "main.tex",
+                    "selection": "Our method is very good and very fast.",
+                    "instruction": "学术润色",
+                },
+            )
+            self.assertEqual(code, 200)
+            ie_res = json.loads(raw.decode())
+            self.assertTrue(ie_res["ok"])
+            self.assertIn("highly effective", ie_res["revised"])
+            self.assertGreaterEqual(ie_res["diff"]["hunk_count"], 1)
+
+            # 5c. 3-Round Self-Healing Auto-Fix Compile Loop (real broken LaTeX -> auto-healed!)
+            engines = detect_engines()
+            if engines.get("pdflatex") or engines.get("xelatex") or engines.get("tectonic"):
+                broken_tex = (
+                    "\\documentclass{article}\n"
+                    "\\begin{document}\n"
+                    "\\begin{itemize}\n"
+                    "\\item Broken environment missing end and unescaped model_score.\n"
+                    "\\end{document}\n"
+                )
+                code, raw = invoke(
+                    "POST",
+                    "/api/ai/agent/autofix-loop",
+                    {
+                        "project_id": "ieee_conference",
+                        "main_file": "main.tex",
+                        "current_file": "main.tex",
+                        "source": broken_tex,
+                        "engine": "pdflatex" if engines.get("pdflatex") else "auto",
+                        "max_rounds": 3,
+                    },
+                )
+                self.assertEqual(code, 200)
+                af_evs = parse_sse(raw)
+                af_done = [d for e, d in af_evs if e == "done"][0]
+                self.assertTrue(af_done["fixed"], f"Auto-fix loop failed to self-heal: {af_done.get('message')}")
+                self.assertTrue(af_done["source_build"]["has_pdf"])
+                self.assertIn("\\end{itemize}", af_done["updated_source"])
 
 
 if __name__ == "__main__":

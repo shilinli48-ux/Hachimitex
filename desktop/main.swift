@@ -4,6 +4,8 @@ import WebKit
 final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     var window: NSWindow!
     var webView: WKWebView!
+    var pdfPopoutWindow: NSWindow?
+    var pdfPopoutWebView: WKWebView?
     var serverProcess: Process?
     var serverURL: URL?
     var outPipe: Pipe?
@@ -428,9 +430,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             } else if action == "theme-dark" {
                 win.appearance = NSAppearance(named: .darkAqua)
                 win.backgroundColor = NSColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
+                self.pdfPopoutWindow?.appearance = NSAppearance(named: .darkAqua)
             } else if action == "theme-light" {
                 win.appearance = NSAppearance(named: .aqua)
                 win.backgroundColor = NSColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
+                self.pdfPopoutWindow?.appearance = NSAppearance(named: .aqua)
             } else if action == "relaunch" {
                 let bundlePath = Bundle.main.bundlePath
                 if bundlePath.hasSuffix(".app") {
@@ -446,9 +450,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         }
     }
 
-    // MARK: - Open external target="_blank" paper links in default macOS browser
+    // MARK: - Native secondary PDF pop-out window (local /pdf-viewer.html) & external browser links
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+        guard let url = navigationAction.request.url else { return nil }
+        if (url.host == "127.0.0.1" || url.host == "localhost") && url.path == "/pdf-viewer.html" {
+            if let existingWin = pdfPopoutWindow, existingWin.isVisible, let existingWeb = pdfPopoutWebView {
+                existingWin.makeKeyAndOrderFront(nil)
+                existingWeb.load(URLRequest(url: url))
+                return nil
+            }
+            let screenRect = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let w = min(920, screenRect.width * 0.56)
+            let h = min(1000, screenRect.height * 0.90)
+            let rect = NSRect(
+                x: min(screenRect.maxX - w - 20, screenRect.midX + 40),
+                y: screenRect.midY - h / 2,
+                width: w,
+                height: h
+            )
+            let popWin = NSWindow(
+                contentRect: rect,
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            popWin.title = "Hachimitex — PDF 独立预览"
+            popWin.minSize = NSSize(width: 520, height: 480)
+            popWin.appearance = self.window.appearance
+            popWin.isReleasedWhenClosed = false
+            let popWeb = WKWebView(frame: popWin.contentView!.bounds, configuration: configuration)
+            popWeb.autoresizingMask = [.width, .height]
+            popWeb.uiDelegate = self
+            popWin.contentView?.addSubview(popWeb)
+            popWin.makeKeyAndOrderFront(nil)
+            self.pdfPopoutWindow = popWin
+            self.pdfPopoutWebView = popWeb
+            return popWeb
+        }
+        if navigationAction.targetFrame == nil {
             NSWorkspace.shared.open(url)
         }
         return nil

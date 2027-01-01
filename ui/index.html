@@ -60,6 +60,15 @@
         </svg>
       </button>
 
+      <label id="lblAutoCompile" class="icon-toggle" data-tip="自动编译（停手 1.5 秒静默重编，不跳页）：已关闭" aria-label="自动编译">
+        <input type="checkbox" id="chkAutoCompile" />
+        <span class="icon-toggle-face">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 2.8 5.2 11h4.6l-.8 6.2L14.8 9h-4.6L11 2.8Z"/>
+          </svg>
+        </span>
+      </label>
+
       <label id="lblAutoPkg" class="icon-toggle" data-tip="自动补全缺失宏包：已开启" aria-label="自动补全宏包">
         <input type="checkbox" id="chkAutoPkg" checked />
         <span class="icon-toggle-face">
@@ -77,12 +86,59 @@
         <option value="lualatex">LuaLaTeX</option>
         <option value="tectonic">Tectonic（内置）</option>
       </select>
+
+      <span class="topbar-sep"></span>
+
+      <!-- Overleaf-Style Layout Switcher (Split LR / Top PDF Bottom TeX / Editor Only / PDF Only) + Pop-Out PDF -->
+      <div class="segmented segmented-icons" id="layoutModeGroup" role="group" aria-label="视图布局">
+        <button class="seg-btn seg-icon active" data-layout="split-lr" data-tip="左右分屏（左源码 / 右 PDF）" aria-label="左右分屏">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.8"/>
+            <line x1="8" y1="2.5" x2="8" y2="13.5"/>
+          </svg>
+        </button>
+        <button class="seg-btn seg-icon" data-layout="split-tb" data-tip="上下分屏（上 PDF / 下源码）" aria-label="上下分屏">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.8"/>
+            <line x1="2" y1="8" x2="14" y2="8"/>
+          </svg>
+        </button>
+        <button class="seg-btn seg-icon" data-layout="editor-only" data-tip="仅源码专注模式" aria-label="仅源码">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.8"/>
+            <line x1="4.8" y1="6" x2="11.2" y2="6"/>
+            <line x1="4.8" y1="8.5" x2="9.6" y2="8.5"/>
+            <line x1="4.8" y1="11" x2="8.2" y2="11"/>
+          </svg>
+        </button>
+        <button class="seg-btn seg-icon" data-layout="pdf-only" data-tip="仅 PDF 全屏阅读" aria-label="仅 PDF">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.2 2.2h5.2l3.4 3.4v8.2a1 1 0 0 1-1 1H4.2a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z"/>
+            <path d="M9.4 2.2v3.4h3.4"/>
+          </svg>
+        </button>
+      </div>
+
+      <button id="btnPopoutPdf" class="icon-btn" data-tip="独立窗口弹出 PDF（双屏实时同步 + 双向跳转）" aria-label="独立窗口弹出 PDF">
+        <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10.5 3h4.5v4.5M15 3l-6 6"/>
+          <path d="M8 4H4.5A1.5 1.5 0 0 0 3 5.5v8A1.5 1.5 0 0 0 4.5 15h8a1.5 1.5 0 0 0 1.5-1.5V10"/>
+        </svg>
+      </button>
     </div>
 
     <div class="topbar-right">
       <button id="btnUpdateNotice" class="update-pill-btn hidden" data-tip="发现 Hachimitex 新版本，点击一键增量更新" aria-label="发现新版本">
         <span class="update-pill-dot"></span>
         <span id="updateNoticeLabel">有新版本</span>
+      </button>
+
+      <button id="btnToggleAiDrawer" class="ai-drawer-pill-btn" data-tip="打开 / 收起 AI 科研助手抽屉（LaTeX 界的 Cursor）|⌘L" aria-label="AI 科研助手">
+        <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 2.4 10.5 6.8 14.9 8.3 10.5 9.8 9 14.2 7.5 9.8 3.1 8.3 7.5 6.8 9 2.4Z"/>
+          <path d="M14 2.8v2.2M12.9 3.9h2.2"/>
+        </svg>
+        <span>AI Agent</span>
       </button>
 
       <button id="btnApiSettings" class="icon-btn icon-btn-badged" data-tip="大模型 API 设置 · 离线演示" aria-label="模型 API 设置">
@@ -161,14 +217,27 @@
             <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
             项目文件
           </span>
-          <button id="btnNewFile" class="icon-btn icon-btn-xs" data-tip="新建 .tex / .bib 文件" aria-label="新建文件">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-              <line x1="8" y1="3.5" x2="8" y2="12.5"/><line x1="3.5" y1="8" x2="12.5" y2="8"/>
-            </svg>
-          </button>
+          <div class="section-header-actions">
+            <button id="btnUploadProjectFiles" class="icon-btn icon-btn-xs" data-tip="导入文件（.cls / .sty / .tex / 图片，也可直接拖入列表）" aria-label="导入文件">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 10.5v-7M5.5 6 8 3.5 10.5 6M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2"/>
+              </svg>
+            </button>
+            <button id="btnNewFolder" class="icon-btn icon-btn-xs" data-tip="新建子文件夹（如 sections / figures）" aria-label="新建文件夹">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2.2 5.2A1.4 1.4 0 0 1 3.6 3.8h2.6l1.3 1.4h4.9a1.4 1.4 0 0 1 1.4 1.4v5a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V5.2Z"/>
+              </svg>
+            </button>
+            <button id="btnNewFile" class="icon-btn icon-btn-xs" data-tip="新建 .tex / .bib 文件" aria-label="新建文件">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                <line x1="8" y1="3.5" x2="8" y2="12.5"/><line x1="3.5" y1="8" x2="12.5" y2="8"/>
+              </svg>
+            </button>
+          </div>
         </div>
         <div class="section-body">
-          <ul id="fileList" class="file-list"></ul>
+          <ul id="fileList" class="file-list" data-dropzone="files"></ul>
+          <input id="hiddenFileUploadInput" type="file" multiple class="hidden" />
         </div>
       </section>
 
@@ -203,6 +272,8 @@
       </section>
     </aside>
 
+    <!-- Flexible Overleaf-Style Stage (supports Left/Right, Top-PDF/Bottom-TeX, Editor-Only, PDF-Only) -->
+    <div id="stageContainer" class="stage-container layout-split-lr">
     <!-- Center Pane: Clean Code Editor + Floating Translation Popover + Collapsible Drawer -->
     <section class="editor-pane" id="editorPane">
       <div class="pane-header">
@@ -270,6 +341,53 @@
         </div>
       </div>
 
+      <!-- Minimalist Formatting & Research Micro-Toolbar -->
+      <div class="editor-format-bar" id="editorFormatBar" role="toolbar" aria-label="常用格式与科研工具">
+        <div class="fmt-group">
+          <button type="button" class="fmt-btn fmt-text-b" data-fmt="bold" data-tip="加粗（\\textbf{}）">B</button>
+          <button type="button" class="fmt-btn fmt-text-i" data-fmt="italic" data-tip="斜体（\\emph{}）">I</button>
+          <button type="button" class="fmt-btn fmt-text-m" data-fmt="inline_math" data-tip="行内数学公式（$...$）">$</button>
+          <button type="button" class="fmt-btn fmt-text-m" data-fmt="equation" data-tip="行间编号公式（equation）">∑</button>
+        </div>
+        <span class="fmt-sep"></span>
+        <div class="fmt-group">
+          <button type="button" class="fmt-btn" data-fmt="cite" data-tip="插入文献引用 / Zotero 同步|⌘K">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.5A1.5 1.5 0 0 1 4.5 2H13v11.5H4.5A1.5 1.5 0 0 0 3 15V3.5Z"/><path d="M3 13.5A1.5 1.5 0 0 1 4.5 12H13"/></svg>
+          </button>
+          <button type="button" class="fmt-btn" data-fmt="figure" data-tip="插入本地图片（自动存 figures/ 并生成 figure 环境）">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.3" y="3" width="11.4" height="10" rx="1.6"/><circle cx="5.8" cy="6.2" r="1"/><path d="m2.5 11 3-3 2.5 2.5 2-2 3.5 3.5"/></svg>
+          </button>
+          <button type="button" class="fmt-btn" data-fmt="table" data-tip="插入三线表（booktabs；也支持直接复制 Excel 表格按 ⌘V 粘贴自动转换）">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.3" y="3" width="11.4" height="10" rx="1.5"/><path d="M2.3 6.3h11.4M2.3 9.7h11.4M6.5 6.3V13M10.2 6.3V13"/></svg>
+          </button>
+          <button type="button" class="fmt-btn fmt-btn-label" data-fmt="ocr" data-tip="截图 AI 识别公式 / 表格一键转 LaTeX（支持 Gemini / OpenAI / Claude 视觉模型）">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5V4a1.5 1.5 0 0 1 1.5-1.5h1.5M10.5 2.5H12A1.5 1.5 0 0 1 13.5 4v1.5M13.5 10.5V12a1.5 1.5 0 0 1-1.5 1.5h-1.5M5.5 13.5H4A1.5 1.5 0 0 1 2.5 12v-1.5"/><path d="M5.5 8h5M8 5.5v5"/></svg>
+            <span>识公式/表</span>
+          </button>
+          <button type="button" class="fmt-btn fmt-btn-label fmt-btn-ai" data-fmt="inline_edit" data-tip="行内 AI 改写浮条（先看红绿 Diff 再替换，可 ⌘Z 撤回）|⌘I">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 9.3 5.8 12.9 7.1 9.3 8.4 8 12 6.7 8.4 3.1 7.1 6.7 5.8 8 2.2Z"/></svg>
+            <span>⌘I 改写</span>
+          </button>
+        </div>
+        <div class="fmt-spacer"></div>
+        <div class="fmt-group">
+          <button type="button" class="fmt-btn" data-fmt="global_search" data-tip="跨文件全局查找与替换|⇧⌘F">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.8" cy="6.8" r="3.8"/><path d="m9.8 9.8 3.2 3.2M2.5 12.8h4"/></svg>
+          </button>
+          <button type="button" class="fmt-btn" data-fmt="comment" data-tip="为当前段落/行添加写作批注（导出投稿包时自动不泄露）">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.5h10a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H6.5L3.2 14v-1.9H3a1.2 1.2 0 0 1-1.2-1.2V4.7A1.2 1.2 0 0 1 3 3.5Z"/><path d="M5 6.8h6M5 9.2h4"/></svg>
+          </button>
+          <button type="button" class="fmt-btn fmt-btn-label" data-fmt="diff" data-tip="审稿大修神器：可视化历史 Diff 与一键生成红删蓝增 latexdiff PDF">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="4.8" height="10.4" rx="1"/><rect x="9" y="2.8" width="4.8" height="10.4" rx="1"/><path d="M3.8 6h1.6M10.6 6h1.6M11.4 5.2v1.6"/></svg>
+            <span>对比 Diff</span>
+          </button>
+          <button type="button" class="fmt-btn fmt-btn-label" data-fmt="health" data-tip="投稿前一键论文体检（断链引用 / 残留 TODO / 超宽 / 低清图片）">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 13.2 4.4v3.8c0 3.1-2.2 5.2-5.2 6.1-3-.9-5.2-3-5.2-6.1V4.4L8 2.2Z"/><path d="m5.8 8.1 1.5 1.5 3-3.1"/></svg>
+            <span>论文体检</span>
+          </button>
+        </div>
+      </div>
+
       <!-- Code Editor with Line Gutter, Syntax Highlight Overlay, Find/Replace & Autocomplete -->
       <div class="editor-wrapper" id="editorWrapper">
         <div id="lineGutter" class="line-gutter" aria-hidden="true" title="双击行号跳转到 PDF">1</div>
@@ -312,6 +430,71 @@
 
         <!-- Context-Aware LaTeX Autocomplete Popup (\cite, \ref, \begin, commands, figures) -->
         <div id="acPopup" class="ac-popup hidden" role="listbox"></div>
+
+        <!-- Cursor-Style Floating Inline Edit Bar (⌘I) -->
+        <div id="inlineEditBar" class="inline-edit-bar hidden" role="dialog" aria-label="AI 行内改写">
+          <div class="inline-edit-head">
+            <div class="inline-edit-title-wrap">
+              <span class="inline-edit-spark">✦</span>
+              <span class="inline-edit-title">行内改写</span>
+              <span id="inlineEditMeta" class="badge badge-muted">选区</span>
+            </div>
+            <div class="inline-edit-head-right">
+              <span id="inlineEditTokBadge" class="badge badge-muted hidden"></span>
+              <button id="btnCloseInlineEdit" type="button" class="icon-btn icon-btn-xs" data-tip="关闭|Esc" aria-label="关闭">
+                <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3 3 6 6M9 3 3 9"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="inline-edit-presets">
+            <button type="button" class="ie-chip" data-ie="以 IEEE/NeurIPS 顶会标准精简润色，保持数学符号和引用不变">顶会润色</button>
+            <button type="button" class="ie-chip" data-ie="将这段改写为地道学术英文，保留所有公式和 \\cite / \\ref">改写学术英文</button>
+            <button type="button" class="ie-chip" data-ie="补全中间的数学推导步骤，保持符号风格一致">补全推导</button>
+            <button type="button" class="ie-chip" data-ie="将内容整理为规范的 booktabs 三线表">转三线表</button>
+            <button type="button" class="ie-chip" data-ie="修复这段 LaTeX 的语法和排版问题">修语法</button>
+          </div>
+          <div class="inline-edit-input-row">
+            <input id="inlineEditInput" type="text" placeholder="告诉 AI 怎么改这段代码（回车生成红删绿增 Diff）…" autocomplete="off" />
+            <button id="btnRunInlineEdit" type="button" class="btn btn-xs btn-primary">生成 Diff</button>
+          </div>
+          <div id="inlineEditStatus" class="inline-edit-status hidden"></div>
+          <div id="inlineEditDiffBox" class="inline-edit-diff-box hidden"></div>
+          <div id="inlineEditActions" class="inline-edit-actions hidden">
+            <span class="muted-hint" style="padding:0;">接受后自动入 <code>⌘Z</code> 撤销栈</span>
+            <div style="display:flex;gap:6px;">
+              <button id="btnInlineReject" type="button" class="btn btn-xs btn-subtle">放弃</button>
+              <button id="btnInlineAccept" type="button" class="btn btn-xs btn-tinted">接受替换</button>
+              <button id="btnInlineAcceptCompile" type="button" class="btn btn-xs btn-primary">接受并重编</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Instant Cursor Math Hover Preview (Zero-Compile Offline MathML) -->
+        <div id="mathHoverPopover" class="math-hover-popover hidden" aria-live="polite">
+          <div class="math-hover-head">
+            <span class="math-hover-label">公式即时预览</span>
+            <span id="mathHoverEnv" class="badge badge-muted">行内</span>
+          </div>
+          <div id="mathHoverBody" class="math-hover-body"></div>
+        </div>
+
+        <!-- Smart Clipboard Screenshot Paste Action Chooser -->
+        <div id="pasteChoicePopover" class="paste-choice-popover hidden">
+          <div class="paste-choice-head">
+            <span>检测到剪贴板截图，如何处理？</span>
+            <button id="btnClosePasteChoice" type="button" class="icon-btn icon-btn-xs" aria-label="取消">
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3 3 6 6M9 3 3 9"/></svg>
+            </button>
+          </div>
+          <div class="paste-choice-preview-row">
+            <img id="pasteChoiceThumb" class="paste-choice-thumb" alt="截图预览" />
+            <div class="paste-choice-btns">
+              <button id="btnPasteAsFigure" type="button" class="btn btn-xs btn-primary">存为插图（figures/）</button>
+              <button id="btnPasteOcrFormula" type="button" class="btn btn-xs btn-tinted">AI 识别为 LaTeX 公式</button>
+              <button id="btnPasteOcrTable" type="button" class="btn btn-xs btn-subtle">AI 识别为三线表</button>
+            </div>
+          </div>
+        </div>
 
         <!-- Frosted Apple-Style Floating Paragraph Translation Card -->
         <div id="paraTransCard" class="para-trans-card hidden">
@@ -370,6 +553,9 @@
           <button class="drawer-tab" data-tab="translations">
             译文记录 <span id="transHistBadge" class="pill-count">0</span>
           </button>
+          <button class="drawer-tab" data-tab="comments">
+            批注 / TODO <span id="cmtCountBadge" class="pill-count">0</span>
+          </button>
           <div class="drawer-spacer"></div>
           <button id="btnAiDiagnose" class="icon-btn icon-btn-xs" data-tip="AI 深度编译排错" aria-label="AI 排错">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
@@ -388,12 +574,26 @@
           <div id="tab-translations" class="drawer-panel">
             <div class="muted-hint">按住 <code>⌥+点击</code> 编辑器或 PDF 中的任意段落（或按 <code>⌥T</code>），即可自动选中该段并记录译文。</div>
           </div>
+          <div id="tab-comments" class="drawer-panel">
+            <div class="muted-hint">选中段落后点击上方「批注」图标可记录修改批注，亦自动扫描代码中的 <code>% TODO</code> / <code>???</code>。</div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Draggable Pane Resizer -->
-    <div id="paneResizer" class="pane-resizer" title="拖拽调整编辑区与 PDF 宽度"></div>
+    <!-- Draggable Pane Resizer with Explicit Bidirectional SyncTeX Jump Arrows -->
+    <div id="paneResizer" class="pane-resizer" title="拖拽调整编辑区与 PDF 宽度">
+      <div class="resizer-sync-btns">
+        <button id="btnSyncForwardArrow" type="button" class="resizer-sync-btn" data-tip="从当前光标行跳转到 PDF 对应位置|⌘J" aria-label="源码跳到 PDF">
+          <svg class="arrow-lr" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6h7.6M6.6 2.8 9.8 6l-3.2 3.2"/></svg>
+          <svg class="arrow-tb" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9.8V2.2M2.8 5.4 6 2.2l3.2 3.2"/></svg>
+        </button>
+        <button id="btnSyncBackwardArrow" type="button" class="resizer-sync-btn" data-tip="从当前 PDF 视图跳回对应 TeX 源码（也可双击 PDF 任意处）" aria-label="PDF 回到源码">
+          <svg class="arrow-lr" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 6H2.2M5.4 2.8 2.2 6l3.2 3.2"/></svg>
+          <svg class="arrow-tb" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.2v7.6M2.8 6.6 6 9.8l3.2-3.2"/></svg>
+        </button>
+      </div>
+    </div>
 
     <!-- Right Pane: Full-Width Crisp Single PDF Studio Preview -->
     <section class="preview-pane" id="previewPane">
@@ -425,6 +625,12 @@
               <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="7" y1="3" x2="7" y2="11"/><line x1="3" y1="7" x2="11" y2="7"/></svg>
             </button>
           </div>
+          <button id="btnPopoutPdfPane" class="icon-btn icon-btn-sm" data-tip="在独立窗口中打开 PDF（双屏实时同步）" aria-label="独立窗口打开 PDF">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9.5 2.5h4v4M13.5 2.5 8 8"/>
+              <path d="M7.2 3.5H4a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 4 13.5h7a1.5 1.5 0 0 0 1.5-1.5V8.8"/>
+            </svg>
+          </button>
           <button id="btnExportZip" class="icon-btn icon-btn-sm" data-tip="导出投稿 / arXiv 干净源码包 (.zip)" aria-label="导出投稿源码包">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <rect x="2.5" y="3" width="11" height="10" rx="1.8"/>
@@ -460,6 +666,67 @@
         </div>
       </div>
     </section>
+    </div>
+
+    <!-- Collapsible Right AI Research Agent Drawer ("Cursor for LaTeX", ⌘L) -->
+    <aside id="aiDrawer" class="ai-drawer" aria-label="AI 科研助手">
+      <div class="ai-drawer-header">
+        <div class="ai-drawer-title-wrap">
+          <span class="ai-drawer-spark">✦</span>
+          <span class="ai-drawer-title">科研 Agent</span>
+          <span id="aiSessionTokens" class="ai-token-pill" data-tip="本会话累计 Token 消耗（输入 / 输出）">0 tok</span>
+        </div>
+        <div class="ai-drawer-head-actions">
+          <button id="btnAiClearChat" type="button" class="icon-btn icon-btn-xs" data-tip="新建空白对话" aria-label="清空对话">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.3a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.3"/></svg>
+          </button>
+          <button id="btnCloseAiDrawer" type="button" class="icon-btn icon-btn-xs" data-tip="收起 AI 抽屉|⌘L" aria-label="收起 AI 抽屉">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5 10 8l-4.5 4.5"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="ai-mode-bar">
+        <div class="segmented" id="aiModeTabs" style="flex:1;">
+          <button type="button" class="seg-btn active" data-aimode="chat" style="flex:1;">对话改稿</button>
+          <button type="button" class="seg-btn" data-aimode="research" style="flex:1;" data-tip="防幻觉模式：先调用 DBLP/arXiv/Crossref/S2 检索真实论文写入 .bib，再写 Related Work">🔍 调研写综述</button>
+        </div>
+        <button id="btnAiAutofixLoop" type="button" class="btn btn-xs btn-tinted ai-autofix-btn" data-tip="读取编译报错 → 生成修复补丁 → 自动重编验证（最多 3 轮自愈）">🛠️ 自动修报错</button>
+      </div>
+
+      <div id="aiMessages" class="ai-messages"></div>
+
+      <div id="aiDropHint" class="ai-drop-hint hidden">松手将公式 / 表格截图附加给 AI 生成 LaTeX 代码</div>
+
+      <div id="aiComposerWrap" class="ai-composer-wrap">
+        <div class="ai-ctx-bar">
+          <div class="ai-ctx-pills" id="aiCtxPills">
+            <button type="button" class="ai-ctx-pill" data-ctx="selection" data-tip="仅发送当前鼠标选中的代码（最省 Token）">@选区</button>
+            <button type="button" class="ai-ctx-pill active" data-ctx="section" data-tip="仅发送光标所在的当前章节（不发全文省钱）">@当前章节</button>
+            <button type="button" class="ai-ctx-pill" data-ctx="errors" data-tip="附加最近一次 TeX 编译报错日志">@编译报错</button>
+            <button type="button" class="ai-ctx-pill" data-ctx="bib" data-tip="附加项目 refs.bib 真实文献索引">@refs.bib</button>
+            <button type="button" class="ai-ctx-pill" data-ctx="file" data-tip="发送整个当前文件（较耗 Token，按需开启）">@全文</button>
+          </div>
+          <span id="aiCtxEstTokens" class="ai-ctx-est" data-tip="本次上下文预估 Token 数">~0 tok</span>
+        </div>
+
+        <div id="aiImgStrip" class="ai-img-strip hidden"></div>
+
+        <div class="ai-input-box">
+          <textarea id="aiInput" class="ai-input" rows="2" placeholder="问怎么改、写 Related Work，或直接 ⌘V / 拖入公式与表格截图…（Enter 发送，⇧Enter 换行）"></textarea>
+          <div class="ai-composer-footer">
+            <div class="ai-composer-left">
+              <button id="btnAiAttachImg" type="button" class="icon-btn icon-btn-xs" data-tip="上传或拖入手写公式 / 实验表格截图转 LaTeX" aria-label="附加图片">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.3" y="3" width="11.4" height="10" rx="1.6"/><circle cx="5.8" cy="6.2" r="1"/><path d="m2.5 11 3-3 2.5 2.5 2-2 3.5 3.5"/></svg>
+              </button>
+              <input id="aiImgFileInput" type="file" accept="image/*" multiple class="hidden" />
+              <span id="aiModelStatusChip" class="ai-model-chip">离线演示</span>
+            </div>
+            <button id="btnAiSend" type="button" class="btn btn-xs btn-primary">发送</button>
+          </div>
+        </div>
+      </div>
+    </aside>
   </main>
 
   <!-- Global Apple Floating Hover Tooltip -->
@@ -559,8 +826,8 @@
                   <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M10 2.2a7.8 7.8 0 0 0-2.47 15.2c.39.07.53-.17.53-.38 0-.18-.01-.79-.01-1.44-2.16.47-2.62-.92-2.62-.92-.35-.9-.86-1.14-.86-1.14-.71-.48.05-.47.05-.47.78.06 1.2.8 1.2.8.69 1.2 1.82.85 2.27.65.07-.5.27-.85.49-1.05-1.72-.2-3.54-.86-3.54-3.83 0-.85.3-1.54.8-2.08-.08-.2-.35-.98.08-2.05 0 0 .65-.21 2.14.8a7.4 7.4 0 0 1 3.9 0c1.49-1.01 2.14-.8 2.14-.8.43 1.07.16 1.85.08 2.05.5.54.8 1.23.8 2.08 0 2.98-1.82 3.63-3.55 3.82.28.24.53.72.53 1.45 0 1.05-.01 1.89-.01 2.15 0 .21.14.45.54.38A7.8 7.8 0 0 0 10 2.2Z"/></svg>
                 </div>
                 <div>
-                  <div class="gh-account-title">使用 GitHub 账号同步论文</div>
-                  <div class="gh-account-sub">登录后可一键为每篇论文自动创建私有同步仓库，并在 Mac 与 Windows 间免密拉取；凭据仅加密保存在本机钥匙串 / DPAPI。</div>
+                  <div class="gh-account-title">使用 GitHub 专属空间同步论文</div>
+                  <div class="gh-account-sub">登录后仅读写唯一的私有库 <code>hachimitex-workspace</code>（每篇论文占一个独立文件夹，绝不扫描你的其他 GitHub 代码库）；凭据仅加密保存在本机钥匙串 / DPAPI。</div>
                 </div>
               </div>
               <div class="gh-login-btns">
@@ -625,7 +892,7 @@
                   <span id="ghUserLogin" class="gh-login-handle">@user</span>
                   <span id="ghStorageBadge" class="badge badge-ok">钥匙串已加密</span>
                 </div>
-                <div class="gh-account-sub">已连接 GitHub，Push / Pull 与克隆私有仓库均自动免密鉴权，绝不写入 .git 明文。</div>
+                <div class="gh-account-sub">仅读写专属私有空间 <code>hachimitex-workspace</code>（绝不扫描你其他代码库），跨 Mac / Windows 免密自动同步。</div>
               </div>
             </div>
             <button id="btnGhLogout" type="button" class="btn btn-xs btn-subtle">退出登录</button>
@@ -646,21 +913,18 @@
             <div id="syncTab-project">
               <div id="gitRepoSummary" class="info-box" style="margin-top:0;margin-bottom:11px;">正在检测当前项目 Git 状态…</div>
 
-              <!-- One-Click Auto-Create Private GitHub Repo Card -->
+              <!-- One-Click Add Paper to Single Dedicated Private Workspace Repo -->
               <div id="ghAutoCreateCard" class="gh-autocreate-card hidden">
-                <div class="gh-autocreate-title">一键自动创建 GitHub 同步仓库</div>
-                <div class="gh-autocreate-desc">自动初始化 Git、生成 LaTeX <code>.gitignore</code>、创建专属私有仓库并完成首次推送。</div>
+                <div class="gh-autocreate-title">一键加入专属云端论文空间（hachimitex-workspace）</div>
+                <div class="gh-autocreate-desc">将当前论文作为独立文件夹存入你的私有库 <code>hachimitex-workspace</code> 并立即推送，不产生零碎仓库、不扫描其他代码库。</div>
                 <div class="form-grid" style="margin-top:8px;">
-                  <label>仓库名称
-                    <input id="ghNewRepoName" type="text" placeholder="hachimitex-my-paper" />
+                  <label>云端文件夹名称
+                    <input id="ghNewRepoName" type="text" placeholder="my-paper" />
                   </label>
                 </div>
                 <div class="gh-autocreate-footer">
-                  <label class="bib-opt-check">
-                    <input type="checkbox" id="chkGhPrivate" checked />
-                    <span>设为私有仓库（仅自己可见，推荐）</span>
-                  </label>
-                  <button id="btnGhAutoCreate" type="button" class="btn btn-primary">自动建库并同步</button>
+                  <span class="muted-hint" style="padding:0;">自动存入私有库 <code>hachimitex-workspace</code></span>
+                  <button id="btnGhAutoCreate" type="button" class="btn btn-primary">加入云端空间并同步</button>
                 </div>
               </div>
 
@@ -688,27 +952,30 @@
               </div>
 
               <details class="gh-alt-details" style="margin-top:12px;">
-                <summary>高级：手动绑定自定义 Git（Gitee / Overleaf Git / SSH）</summary>
+                <summary>高级：手动绑定或导入独立 Git 仓库（合作者共享 / 已有独立库）</summary>
                 <div class="gh-alt-body">
+                  <div class="gh-alt-hint">把当前本地项目绑定到自定义 Git（Gitee / Overleaf Git / SSH / 独立 GitHub 库）：</div>
                   <div class="input-with-btn">
                     <input id="gitRemoteUrl" type="text" placeholder="https://github.com/you/paper.git" />
-                    <button id="btnGitBind" type="button" class="btn btn-subtle">初始化 / 绑定</button>
+                    <button id="btnGitBind" type="button" class="btn btn-subtle">绑定当前项目</button>
+                  </div>
+                  <div class="gh-alt-hint" style="margin-top:8px;">或按链接导入一个独立仓库到本机（例如老库 <code>用户名/fast-slow</code>，不扫描你的其他仓库）：</div>
+                  <div class="input-with-btn">
+                    <input id="ghImportRepoUrl" type="text" placeholder="https://github.com/user/fast-slow 或 user/fast-slow" />
+                    <button id="btnGhImportUrl" type="button" class="btn btn-tinted">导入并打开</button>
                   </div>
                 </div>
               </details>
 
-              <div id="syncStatusBox" class="info-box">提示：登录 GitHub 后可一键建库同步；切换 Mac / Windows 时在「云端论文库」即可一键克隆打开。</div>
+              <div id="syncStatusBox" class="info-box">提示：所有论文默认集中在私有库 <code>hachimitex-workspace</code> 中按文件夹同步，切换 Mac / Windows 登录后即可直接打开。</div>
             </div>
 
-            <!-- Sub-tab 2: Cloud Paper Library (Cross-Device Clone) -->
+            <!-- Sub-tab 2: Single Dedicated Cloud Workspace Papers -->
             <div id="syncTab-cloud" class="hidden">
+              <div id="ghWorkspaceMetaBar" class="info-box" style="margin-top:0;margin-bottom:9px;">专属云端空间：<code>hachimitex-workspace</code>（仅读写此单库，绝不扫描其他仓库）</div>
               <div class="gh-cloud-toolbar">
-                <input id="ghRepoFilter" type="text" placeholder="筛选云端仓库名称或备注…" />
-                <label class="bib-opt-check" style="white-space:nowrap;">
-                  <input type="checkbox" id="chkGhOnlyHachi" />
-                  <span>仅论文 / TeX</span>
-                </label>
-                <button id="btnRefreshGhRepos" type="button" class="icon-btn icon-btn-sm" data-tip="刷新 GitHub 仓库列表" aria-label="刷新仓库">
+                <input id="ghRepoFilter" type="text" placeholder="筛选云端空间中的论文…" />
+                <button id="btnRefreshGhRepos" type="button" class="icon-btn icon-btn-sm" data-tip="刷新专属云端论文空间" aria-label="刷新云端空间">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M13 8a5 5 0 1 1-1.4-3.5L13 6"/>
                     <path d="M13 2.8V6H9.8"/>
@@ -716,7 +983,7 @@
                 </button>
               </div>
               <div id="ghCloudReposList" class="gh-repo-list">
-                <div class="muted-hint">登录 GitHub 后，这里会列出你在 Mac / Windows 上同步的所有论文仓库。</div>
+                <div class="muted-hint">登录 GitHub 后，这里会列出你在专属云端空间 <code>hachimitex-workspace</code> 中的全部论文。</div>
               </div>
             </div>
           </div>
@@ -753,6 +1020,10 @@
           <label>选择模板
             <select id="newProjTemplate"></select>
           </label>
+          <label id="newProjSyncWsRow" class="bib-opt-check hidden" style="margin-top:4px;">
+            <input type="checkbox" id="chkNewProjSyncWs" checked />
+            <span>自动加入专属云端空间（<code>hachimitex-workspace</code>）跨设备同步</span>
+          </label>
         </div>
       </div>
       <div class="modal-footer">
@@ -788,6 +1059,7 @@
           <div class="segmented" id="bibModalTabs">
             <button class="seg-btn active" data-bibtab="search">在线搜索</button>
             <button class="seg-btn" data-bibtab="library">已有文献 (<span id="bibLibCount">0</span>)</button>
+            <button class="seg-btn" data-bibtab="zotero">Zotero 联动</button>
           </div>
         </div>
         <button class="modal-close" data-close="modalBibSearch" aria-label="关闭">
@@ -830,6 +1102,26 @@
             <button id="btnOpenBibFile" class="btn btn-subtle">打开 .bib</button>
           </div>
           <div id="bibLibraryList" class="bib-results-list"></div>
+        </div>
+
+        <div id="bibTab-zotero" class="hidden">
+          <div class="zotero-top-bar">
+            <select id="zoteroSourceSelect" class="select-apple" style="flex:1;min-width:200px;"></select>
+            <button id="btnZoteroRefresh" type="button" class="btn btn-xs btn-subtle">重新检测</button>
+            <button id="btnZoteroSyncAll" type="button" class="btn btn-xs btn-primary">全部同步到项目 .bib</button>
+          </div>
+          <div class="bib-search-bar" style="margin-bottom:10px;">
+            <input id="zoteroCustomPath" type="text" placeholder="或输入任意 Better BibTeX 导出的 .bib / zotero.sqlite 完整路径…" />
+            <button id="btnZoteroLoadCustom" type="button" class="btn btn-xs btn-tinted">读取</button>
+          </div>
+          <div class="bib-search-bar" style="margin-bottom:10px;">
+            <input id="zoteroFilterInput" type="text" placeholder="按标题、作者、年份或 Cite Key 筛选 Zotero 文献…" />
+            <select id="zoteroCollectionSelect" class="select-apple select-mini" style="max-width:190px;">
+              <option value="">全部分类</option>
+            </select>
+          </div>
+          <div id="zoteroStatusBar" class="bib-status-bar muted-hint">正在检测本机 Zotero 数据库（只读副本方式读取，绝不锁死正在运行的 Zotero）…</div>
+          <div id="zoteroItemsList" class="bib-results-list"></div>
         </div>
       </div>
       <div class="modal-footer">
@@ -1011,7 +1303,7 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.3.7</span></div>
+                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.4.0</span></div>
                 <div class="setting-sub">仅拉取约 150 KB 增量代码包，1 秒升级，无需重新下载完整安装包</div>
               </div>
               <button id="btnCheckUpdateFromSettings" type="button" class="btn btn-tinted">检查更新</button>
@@ -1081,8 +1373,7 @@
           <h3>我的论文库</h3>
           <div class="segmented" id="projHubTabs">
             <button class="seg-btn active" data-hubtab="papers">全部论文</button>
-            <button class="seg-btn" data-hubtab="cloud_only">☁ 云端未下载</button>
-            <button class="seg-btn" data-hubtab="all_gh">全部 GitHub 仓库</button>
+            <button class="seg-btn" data-hubtab="cloud_only">☁ 专属云端空间</button>
           </div>
         </div>
         <button class="modal-close" data-close="modalProjectHub" aria-label="关闭">
@@ -1092,22 +1383,32 @@
       <div class="modal-body">
         <div id="projHubLoginBanner" class="proj-hub-banner hidden">
           <div>
-            <strong>像 Overleaf 一样跨设备直接打开云端论文</strong>
-            <div class="muted-hint" style="padding:2px 0 0;">登录 GitHub 后，你在 Mac 与 Windows 上同步的全部论文会自动出现在这里，点击即可直接打开并编译。</div>
+            <strong>像 Overleaf 一样用单一私有空间跨设备同步论文</strong>
+            <div class="muted-hint" style="padding:2px 0 0;">登录 GitHub 后仅读写专属私有库 <code>hachimitex-workspace</code>（绝不扫描你其他代码库），Mac 与 Windows 登录后自动列出全部论文。</div>
           </div>
           <button id="btnProjHubLogin" type="button" class="btn btn-primary">GitHub 一键登录</button>
         </div>
 
         <div class="proj-hub-toolbar">
-          <input id="projHubSearch" type="text" placeholder="搜索论文标题、仓库名或备注…" />
+          <input id="projHubSearch" type="text" placeholder="搜索论文标题或文件夹名…" />
           <button id="btnProjHubSyncAll" type="button" class="btn btn-tinted">刷新并同步云端</button>
           <button id="btnProjHubNew" type="button" class="btn btn-primary">+ 新建论文</button>
           <button id="btnProjHubOpenFolder" type="button" class="btn btn-subtle">打开本地目录</button>
         </div>
 
         <div id="projHubList" class="proj-hub-list">
-          <div class="muted-hint">正在加载本机与云端论文列表…</div>
+          <div class="muted-hint">正在加载本机与专属云端空间论文…</div>
         </div>
+
+        <details class="gh-alt-details" style="margin-top:12px;">
+          <summary>高级：按链接导入独立 Git 仓库（如已有独立论文库或合作者共享库）</summary>
+          <div class="gh-alt-body">
+            <div class="input-with-btn">
+              <input id="projHubImportUrl" type="text" placeholder="https://github.com/user/fast-slow 或 user/fast-slow" />
+              <button id="btnProjHubImportUrl" type="button" class="btn btn-tinted">导入并打开</button>
+            </div>
+          </div>
+        </details>
       </div>
       <div class="modal-footer modal-footer-between">
         <span id="projHubFooterInfo" class="muted-hint" style="padding:0;">提示：左上角项目下拉框也可直接点选 ☁ 云端论文一键同步打开。</span>
@@ -1129,7 +1430,7 @@
         <div class="update-ver-card">
           <div class="update-ver-col">
             <span class="update-ver-label">当前版本</span>
-            <strong id="updateCurrentVer" class="update-ver-num">v0.3.7</strong>
+            <strong id="updateCurrentVer" class="update-ver-num">v0.4.0</strong>
           </div>
           <span class="update-ver-arrow">→</span>
           <div class="update-ver-col">
@@ -1157,8 +1458,222 @@
     </div>
   </div>
 
+  <!-- File Tree Right-Click Context Menu -->
+  <div id="fileContextMenu" class="file-ctx-menu hidden" role="menu">
+    <button type="button" class="file-ctx-item" data-act="set-main">设为主编译文件（Main）</button>
+    <button type="button" class="file-ctx-item" data-act="preview-img">大图预览</button>
+    <button type="button" class="file-ctx-item" data-act="insert-img">插入 \includegraphics</button>
+    <div class="file-ctx-sep"></div>
+    <button type="button" class="file-ctx-item" data-act="rename">重命名 / 移动…</button>
+    <button type="button" class="file-ctx-item" data-act="new-subfolder">新建子文件夹…</button>
+    <button type="button" class="file-ctx-item" data-act="reveal">在文件管理器中显示</button>
+    <div class="file-ctx-sep"></div>
+    <button type="button" class="file-ctx-item danger" data-act="delete">删除文件</button>
+  </div>
+
+  <!-- Modal 11: AI Vision OCR (Screenshot -> LaTeX Formula / Booktabs Table) -->
+  <div id="modalVisionOcr" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>截图转 LaTeX 公式 / 三线表（AI 视觉识别）</h3>
+        <button class="modal-close" data-close="modalVisionOcr" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">直接在本窗口按 <code>⌘V</code> 粘贴公式或表格截图（或拖拽/选择图片），调用你已绑定的视觉大模型（Gemini / OpenAI / Claude / OpenRouter / 硅基流动 / Ollama 视觉模型）一键生成标准 LaTeX。</p>
+        <div class="ocr-top-controls">
+          <div class="segmented" id="ocrModeGroup">
+            <button type="button" class="seg-btn active" data-ocrmode="auto">智能判断</button>
+            <button type="button" class="seg-btn" data-ocrmode="formula">数学公式</button>
+            <button type="button" class="seg-btn" data-ocrmode="table">三线表 (booktabs)</button>
+          </div>
+          <label class="btn btn-xs btn-subtle" style="cursor:pointer;">
+            选择图片文件
+            <input id="ocrFileInput" type="file" accept="image/*" class="hidden" />
+          </label>
+          <button id="btnRunVisionOcr" type="button" class="btn btn-primary" disabled>开始识别</button>
+        </div>
+        <div id="ocrDropZone" class="ocr-drop-zone" tabindex="0">
+          <div id="ocrDropPlaceholder" class="ocr-drop-placeholder">在此按 <strong>⌘V</strong> 粘贴截图，或拖入 PNG / JPG 公式与表格截图</div>
+          <img id="ocrPreviewImg" class="ocr-preview-img hidden" alt="待识别截图" />
+        </div>
+        <div id="ocrStatusNote" class="info-box hidden" style="margin-top:10px;"></div>
+        <div id="ocrResultWrap" class="hidden" style="margin-top:12px;">
+          <div class="field-label-row" style="margin-bottom:6px;">
+            <span style="font-weight:600;font-size:12.5px;">识别结果（可直接编辑后插入）</span>
+            <span id="ocrElapsedBadge" class="badge badge-ok"></span>
+          </div>
+          <div id="ocrMathPreview" class="ocr-math-preview hidden"></div>
+          <textarea id="ocrResultCode" class="ocr-result-code" rows="6" spellcheck="false"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <span class="muted-hint" style="padding:0;">提示：Excel / 网页表格直接复制后在编辑器按 <code>⌘V</code> 即可免 AI 秒转三线表。</span>
+        <div class="modal-footer-right">
+          <button class="btn btn-subtle" data-close="modalVisionOcr">取消</button>
+          <button id="btnCopyOcrLatex" type="button" class="btn btn-tinted hidden">复制 LaTeX</button>
+          <button id="btnInsertOcrLatex" type="button" class="btn btn-primary hidden">插入光标处</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 12: Cross-File Global Find & Replace (⇧⌘F) -->
+  <div id="modalGlobalSearch" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h3>跨文件全局查找与替换</h3>
+        <button class="modal-close" data-close="modalGlobalSearch" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="bib-search-bar" style="margin-bottom:8px;">
+          <input id="globalSearchInput" type="text" placeholder="搜索整个项目中的所有 .tex / .bib / .sty 文件…" autocomplete="off" spellcheck="false" />
+          <label class="bib-opt-check"><input type="checkbox" id="chkGlobalCase" /><span>区分大小写</span></label>
+          <label class="bib-opt-check"><input type="checkbox" id="chkGlobalRegex" /><span>正则</span></label>
+          <button id="btnRunGlobalSearch" type="button" class="btn btn-primary">搜索</button>
+        </div>
+        <div class="bib-search-bar" style="margin-bottom:10px;">
+          <input id="globalReplaceInput" type="text" placeholder="替换为（可选，支持一键安全替换并自动备份快照）…" autocomplete="off" spellcheck="false" />
+          <button id="btnRunGlobalReplace" type="button" class="btn btn-tinted">全项目替换</button>
+        </div>
+        <div id="globalSearchSummary" class="bib-status-bar muted-hint">输入术语、符号或命令名（如 <code>\mathcal{L}</code>），按 Enter 开始全项目检索。</div>
+        <div id="globalSearchResults" class="global-search-results"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-subtle" data-close="modalGlobalSearch">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 13: Visual History Diff & One-Click latexdiff Red/Blue Revision PDF -->
+  <div id="modalHistoryDiff" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h3>可视化历史对比 &amp; 审稿红删蓝增 PDF（latexdiff）</h3>
+        <button class="modal-close" data-close="modalHistoryDiff" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="diff-toolbar">
+          <label class="bib-opt-inline" style="flex:1;min-width:220px;">
+            对比基准版本
+            <select id="diffBaselineSelect" class="select-apple" style="flex:1;"></select>
+          </label>
+          <label class="bib-opt-inline">
+            对比文件
+            <select id="diffFileSelect" class="select-apple select-mini"></select>
+          </label>
+          <button id="btnDiffCreateSnap" type="button" class="btn btn-xs btn-subtle">+ 存当前快照</button>
+          <button id="btnGenerateLatexdiffPdf" type="button" class="btn btn-primary">生成红删蓝增审稿对比 PDF</button>
+        </div>
+        <div id="diffStatsBar" class="diff-stats-bar muted-hint">选择一个历史快照或 Git 提交，即可查看逐段红绿高亮差异、按段还原或一键编译审稿对比 PDF。</div>
+        <div id="diffViewerBody" class="diff-viewer-body"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <span id="diffEngineHint" class="muted-hint" style="padding:0;">提示：未安装系统 latexdiff 时会自动启用内置纯 Python 学术 Diff 引擎生成红删蓝增 PDF。</span>
+        <button class="btn btn-subtle" data-close="modalHistoryDiff">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 14: Visual Academic Templates Gallery (11 Curated Templates) -->
+  <div id="modalTemplatesGallery" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <div class="bib-modal-title-row">
+          <h3>顶会 / 期刊模板广场</h3>
+          <div class="segmented" id="tplCategoryTabs">
+            <button type="button" class="seg-btn active" data-tplcat="全部">全部</button>
+            <button type="button" class="seg-btn" data-tplcat="顶会论文">顶会</button>
+            <button type="button" class="seg-btn" data-tplcat="国际期刊">期刊</button>
+            <button type="button" class="seg-btn" data-tplcat="中文论文">中文</button>
+            <button type="button" class="seg-btn" data-tplcat="汇报 PPT">PPT</button>
+            <button type="button" class="seg-btn" data-tplcat="学术简历">简历</button>
+            <button type="button" class="seg-btn" data-tplcat="审稿回复">审稿回复</button>
+          </div>
+        </div>
+        <button class="modal-close" data-close="modalTemplatesGallery" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="tpl-create-bar">
+          <input id="tplGalleryProjName" type="text" placeholder="新论文项目名称（如 NeurIPS2027_MyMethod）" />
+          <label id="tplGallerySyncRow" class="bib-opt-check hidden">
+            <input type="checkbox" id="chkTplGallerySyncWs" checked />
+            <span>同步到 <code>hachimitex-workspace</code></span>
+          </label>
+        </div>
+        <div id="tplGalleryGrid" class="tpl-gallery-grid"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <span id="tplSelectedSummary" class="muted-hint" style="padding:0;">点击任意模板卡片即可选中，支持全部开箱直接编译出 PDF。</span>
+        <div class="modal-footer-right">
+          <button class="btn btn-subtle" data-close="modalTemplatesGallery">取消</button>
+          <button id="btnConfirmTplGallery" type="button" class="btn btn-primary">使用此模板创建项目</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 15: Pre-Submission Paper Health Check -->
+  <div id="modalHealthCheck" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h3>投稿前一键「论文体检」</h3>
+        <button class="modal-close" data-close="modalHealthCheck" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="hcSummaryCard" class="hc-summary-card">
+          <div class="muted-hint">正在全面扫描全项目引用、图表、残留标注、超宽排版与图片清晰度…</div>
+        </div>
+        <div id="hcIssuesList" class="hc-issues-list"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button id="btnRerunHealthCheck" type="button" class="btn btn-tinted">重新体检</button>
+        <div class="modal-footer-right">
+          <button id="btnHealthToExportZip" type="button" class="btn btn-subtle">去导出投稿 .zip →</button>
+          <button class="btn btn-primary" data-close="modalHealthCheck">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 16: Image QuickLook Lightbox Preview -->
+  <div id="modalImagePreview" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3 id="imgPreviewTitle">图片预览</h3>
+        <button class="modal-close" data-close="modalImagePreview" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="img-lightbox-stage">
+          <img id="imgPreviewEl" class="img-lightbox-img" alt="图片预览" />
+        </div>
+        <div id="imgPreviewMeta" class="muted-hint" style="text-align:center;margin-top:8px;"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button id="btnImgReveal" type="button" class="btn btn-subtle">在文件管理器中显示</button>
+        <div class="modal-footer-right">
+          <button class="btn btn-subtle" data-close="modalImagePreview">关闭</button>
+          <button id="btnImgInsertFig" type="button" class="btn btn-primary">插入 \begin{figure}</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/math_render.js"></script>
   <script src="/static/reference.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/pro_features.js"></script>
+  <script src="/static/ai_agent.js"></script>
 </body>
 </html>

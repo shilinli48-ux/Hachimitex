@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hachimitex — 独立 PDF 预览</title>
+  <link rel="icon" type="image/png" href="/static/assets/icon.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    body { margin: 0; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
+    .popout-bar {
+      height: 42px;
+      padding: 0 14px;
+      background: var(--topbar-bg);
+      backdrop-filter: saturate(180%) blur(20px);
+      -webkit-backdrop-filter: saturate(180%) blur(20px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .popout-left, .popout-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .popout-title { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .popout-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--paper-bg); }
+    .popout-stage .preview-stage { flex: 1; min-height: 0; }
+  </style>
+</head>
+<body class="theme-light">
+  <header class="popout-bar">
+    <div class="popout-left">
+      <span class="status-dot dot-ok" id="popSyncDot"></span>
+      <span id="popTitle" class="popout-title">Hachimitex PDF 独立窗口</span>
+      <span id="popMeta" class="col-meta">等待主窗口编译同步…</span>
+    </div>
+    <div class="popout-right">
+      <div class="segmented segmented-icons" id="popModeGroup">
+        <button class="seg-btn seg-icon active" data-mode="rendered" title="高清分页预览（双击回源码 · Alt/Option+点击译段）">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2.5" y="2.2" width="11" height="5" rx="1.2"/>
+            <rect x="2.5" y="8.8" width="11" height="5" rx="1.2"/>
+          </svg>
+        </button>
+        <button class="seg-btn seg-icon" data-mode="native" title="原生 PDF 视图">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 2h5.5L13 5.5V13.3a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V2.8A.8.8 0 0 1 4 2Z"/>
+            <path d="M9.5 2v3.5H13"/>
+          </svg>
+        </button>
+      </div>
+      <div class="zoom-group">
+        <button id="popZoomOut" class="icon-btn icon-btn-xs" title="缩小">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="7" x2="11" y2="7"/></svg>
+        </button>
+        <span id="popZoomLabel" class="zoom-label">100%</span>
+        <button id="popZoomIn" class="icon-btn icon-btn-xs" title="放大">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="7" y1="3" x2="7" y2="11"/><line x1="3" y1="7" x2="11" y2="7"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="popout-stage">
+    <div id="popRibbon" class="build-ribbon">
+      <span>已连接主窗口 · 每次编译自动实时刷新 · 双击页面反向跳回主窗口源码</span>
+    </div>
+    <div class="preview-stage">
+      <div class="pdf-col">
+        <div id="popPages" class="pdf-scroll-area">
+          <div class="empty-state">
+            <div class="empty-title">等待主窗口 PDF</div>
+            <div class="empty-sub">在主窗口按 ⌘B / Ctrl+B 编译后，这里会自动同步最新高清页面</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let currentBuild = null;
+    let currentStamp = 0;
+    let previewMode = "rendered";
+    let zoom = 100;
+    let toastTimer = null;
+
+    function showToast(msg, ms = 2200) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add("hidden"), ms);
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function applyTheme(theme) {
+      const isDark = theme === "dark";
+      document.body.classList.toggle("theme-dark", isDark);
+      document.body.classList.toggle("theme-light", !isDark);
+    }
+
+    try {
+      applyTheme(localStorage.getItem("hachimitex_theme") || "light");
+    } catch {}
+
+    const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("hachimitex_pdf_sync") : null;
+
+    function sendToMain(payload) {
+      if (channel) channel.postMessage(payload);
+      try {
+        if (window.opener && !window.opener.closed && typeof window.opener.__hachimitexFromPopout === "function") {
+          window.opener.__hachimitexFromPopout(payload);
+        }
+      } catch {}
+    }
+
+    function showClickRipple(wrap, nx, ny, kind) {
+      const r = document.createElement("div");
+      r.className = `synctex-ripple ${kind === "translate" ? "translate" : ""}`;
+      r.style.left = `${(nx * 100).toFixed(2)}%`;
+      r.style.top = `${(ny * 100).toFixed(2)}%`;
+      wrap.appendChild(r);
+      setTimeout(() => r.remove(), 700);
+    }
+
+    async function handleInverseClick(wrap, clientX, clientY, translateAfter) {
+      if (!currentBuild || !currentBuild.has_pdf) return;
+      if (!currentBuild.has_synctex) {
+        showToast("本次编译未生成 SyncTeX 索引");
+        return;
+      }
+      const img = wrap.querySelector(".pdf-page-img") || wrap;
+      const rect = img.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      showClickRipple(wrap, nx, ny, translateAfter ? "translate" : "jump");
+
+      const pageNum = Number(wrap.dataset.page || 1);
+      const ptW = Number(wrap.dataset.ptWidth || 612);
+      const ptH = Number(wrap.dataset.ptHeight || 792);
+      try {
+        const resp = await fetch("/api/synctex/inverse", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            build_id: currentBuild.build_id,
+            page: pageNum,
+            x: nx * ptW,
+            y: ny * ptH,
+          }),
+        });
+        const res = await resp.json();
+        if (!resp.ok || !res.ok) {
+          showToast(res.error || "未能定位到源码行");
+          return;
+        }
+        sendToMain({ type: "inverse_sync", file: res.file, line: res.line, translateAfter });
+        showToast(translateAfter ? `已在主窗口翻译第 ${res.line} 行所在段` : `主窗口已定位至 ${res.file} 第 ${res.line} 行`);
+      } catch (err) {
+        showToast(`定位失败：${err.message}`);
+      }
+    }
+
+    function highlightSync(syncRes) {
+      if (!syncRes || !syncRes.ok) return;
+      const container = $("popPages");
+      container.querySelectorAll(".synctex-overlay").forEach((el) => el.remove());
+      const wrap = container.querySelector(`.pdf-page-wrap[data-page="${syncRes.page}"]`);
+      if (!wrap) return;
+      const boxes = syncRes.boxes || [];
+      if (!boxes.length) return;
+
+      const overlay = document.createElement("div");
+      overlay.className = "synctex-overlay";
+      boxes.forEach((b) => {
+        const el = document.createElement("div");
+        el.className = "synctex-box";
+        el.style.left = `${b.left_pct}%`;
+        el.style.top = `${b.top_pct}%`;
+        el.style.width = `${b.width_pct}%`;
+        el.style.height = `${b.height_pct}%`;
+        overlay.appendChild(el);
+      });
+      wrap.appendChild(overlay);
+      setTimeout(() => overlay.remove(), 3100);
+
+      const first = boxes[0];
+      requestAnimationFrame(() => {
+        const pageRect = wrap.getBoundingClientRect();
+        const contRect = container.getBoundingClientRect();
+        if (!pageRect.height) return;
+        const pageTop = container.scrollTop + (pageRect.top - contRect.top);
+        const targetY = pageTop + ((first.top_pct + first.height_pct * 0.5) / 100) * pageRect.height;
+        container.scrollTo({ top: Math.max(0, targetY - container.clientHeight * 0.35), behavior: "smooth" });
+      });
+    }
+
+    function renderPdf(build, stamp, projectName) {
+      currentBuild = build;
+      currentStamp = stamp || Date.now();
+      if (projectName) {
+        $("popTitle").textContent = `${projectName} — PDF 独立窗口`;
+        document.title = `${projectName} — Hachimitex PDF`;
+      }
+      const container = $("popPages");
+      if (!build || !build.has_pdf) {
+        $("popMeta").textContent = "未生成 PDF";
+        container.classList.remove("mode-native");
+        container.innerHTML = `<div class="empty-state"><div class="empty-title">暂无 PDF</div><div class="empty-sub">在主窗口按 ⌘B / Ctrl+B 编译后此处将自动刷新</div></div>`;
+        return;
+      }
+
+      const pages = (build.pages && build.pages.pages) || [];
+      $("popMeta").textContent = `${pages.length || "?"} 页 · ${build.engine || ""}${build.has_synctex ? " · 双向联动" : ""}`;
+
+      if (previewMode === "native" || pages.length === 0) {
+        container.classList.add("mode-native");
+        container.innerHTML = `<iframe class="pdf-iframe" src="/api/build/${encodeURIComponent(build.build_id)}/pdf?v=${currentStamp}#toolbar=1&view=FitH"></iframe>`;
+        return;
+      }
+
+      const prevScroll = container.scrollTop;
+      container.classList.remove("mode-native");
+      const syncCls = build.has_synctex ? "synctex-ready" : "";
+      container.innerHTML = pages
+        .map((p) => {
+          const sc = Number(p.scale || 2.0);
+          const ptW = Number(p.pt_width || (p.width ? p.width / sc : 612));
+          const ptH = Number(p.pt_height || (p.height ? p.height / sc : 792));
+          const imgUrl = `/api/build/${encodeURIComponent(build.build_id)}/page/${p.page}.png?v=${currentStamp}`;
+          return `
+            <div class="pdf-page-wrap ${syncCls}" style="width:${zoom}%;aspect-ratio:${ptW} / ${ptH}" data-page="${p.page}" data-pt-width="${ptW}" data-pt-height="${ptH}">
+              <img class="pdf-page-img" src="${imgUrl}" alt="Page ${p.page}" draggable="false" />
+              <span class="pdf-page-num">${p.page} / ${pages.length}</span>
+            </div>`;
+        })
+        .join("");
+
+      container.querySelectorAll(".pdf-page-wrap").forEach((wrap) => {
+        wrap.addEventListener("dblclick", (e) => {
+          e.preventDefault();
+          handleInverseClick(wrap, e.clientX, e.clientY, false);
+        });
+        wrap.addEventListener("click", (e) => {
+          if (e.altKey) {
+            e.preventDefault();
+            handleInverseClick(wrap, e.clientX, e.clientY, true);
+          } else if (e.metaKey || e.ctrlKey) {
+            e.preventDefault();
+            handleInverseClick(wrap, e.clientX, e.clientY, false);
+          }
+        });
+      });
+      if (prevScroll > 0) container.scrollTop = prevScroll;
+    }
+
+    function applyIncoming(msg) {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "theme_update" && msg.theme) applyTheme(msg.theme);
+      if (msg.type === "build_update") {
+        if (msg.theme) applyTheme(msg.theme);
+        renderPdf(msg.build, msg.stamp, msg.projectName);
+      }
+      if (msg.type === "forward_sync" && msg.source) {
+        if (previewMode === "native") {
+          previewMode = "rendered";
+          document.querySelectorAll("#popModeGroup .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === "rendered"));
+          if (currentBuild) renderPdf(currentBuild, currentStamp);
+        }
+        highlightSync(msg.source);
+      }
+    }
+
+    if (channel) {
+      channel.onmessage = (ev) => applyIncoming(ev.data);
+    }
+    window.addEventListener("storage", (ev) => {
+      if (ev.key === "hachimitex_pdf_state" && ev.newValue) {
+        try { applyIncoming(JSON.parse(ev.newValue)); } catch {}
+      } else if (ev.key === "hachimitex_theme" && ev.newValue) {
+        applyTheme(ev.newValue);
+      }
+    });
+
+    document.querySelectorAll("#popModeGroup .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        previewMode = b.dataset.mode;
+        document.querySelectorAll("#popModeGroup .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        if (currentBuild) renderPdf(currentBuild, currentStamp);
+      });
+    });
+    $("popZoomIn").addEventListener("click", () => {
+      zoom = Math.min(200, zoom + 15);
+      $("popZoomLabel").textContent = `${zoom}%`;
+      document.querySelectorAll(".pdf-page-wrap").forEach((el) => (el.style.width = `${zoom}%`));
+    });
+    $("popZoomOut").addEventListener("click", () => {
+      zoom = Math.max(50, zoom - 15);
+      $("popZoomLabel").textContent = `${zoom}%`;
+      document.querySelectorAll(".pdf-page-wrap").forEach((el) => (el.style.width = `${zoom}%`));
+    });
+
+    // Hydrate immediately from cached localStorage snapshot + ask main window for live state
+    try {
+      const cached = localStorage.getItem("hachimitex_pdf_state");
+      if (cached) applyIncoming(JSON.parse(cached));
+    } catch {}
+    sendToMain({ type: "request_state" });
+    setTimeout(() => { if (!currentBuild) sendToMain({ type: "request_state" }); }, 350);
+  </script>
+</body>
+</html>

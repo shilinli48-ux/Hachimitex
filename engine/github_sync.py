@@ -32,9 +32,11 @@ from typing import Dict, List, Optional, Tuple
 GITHUB_TOKEN_KEY = "github_oauth"
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_OAUTH_BASE = "https://github.com"
-GITHUB_USER_AGENT = "Hachimitex/0.2"
+GITHUB_USER_AGENT = "Hachimitex/0.3"
 HACHIMITEX_TOPIC = "hachimitex"
 HACHIMITEX_DESC_TAG = "Synced by Hachimitex"
+WORKSPACE_REPO_NAME = "hachimitex-workspace"
+WORKSPACE_MANIFEST_FILE = "hachimitex-workspace.json"
 
 # Maintainer note: after deploying `deploy/github-oauth-worker/` (free Cloudflare Worker),
 # fill in your public GitHub OAuth App Client ID and Worker URL here (or via env vars)
@@ -508,6 +510,166 @@ class GitHubClient:
                 if len(parts) <= 1:
                     continue
                 rel_path = Path(*parts[1:])
+                target = (dest_dir / rel_path).resolve()
+                if dest_resolved not in target.parents and target != dest_resolved:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member, "r") as src_f, open(target, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+                extracted += 1
+        return extracted
+
+    # ---------- Single Dedicated Private Workspace Repo (Zero /user/repos Scan!) ----------
+    def ensure_workspace_repo(
+        self,
+        owner_login: str,
+        repo_name: str = WORKSPACE_REPO_NAME,
+        private: bool = True,
+    ) -> Dict[str, object]:
+        """Get or create the single dedicated private `hachimitex-workspace` repo.
+
+        NEVER calls `/user/repos` GET — only reads/creates `<owner>/hachimitex-workspace`.
+        """
+        owner = (owner_login or "").strip()
+        target = (repo_name or WORKSPACE_REPO_NAME).strip()
+        if owner:
+            existing = self.get_repo(owner, target)
+            if existing:
+                existing["created"] = False
+                return existing
+
+        status, data = _http_json(
+            f"{self.api_base}/user/repos",
+            method="POST",
+            headers=self._headers(),
+            json_body={
+                "name": target,
+                "private": bool(private),
+                "description": f"{HACHIMITEX_DESC_TAG} — Dedicated Cloud Paper Workspace",
+                "auto_init": True,
+            },
+        )
+        if status in (200, 201):
+            repo = self._normalize_repo(data)
+            repo["created"] = True
+            self._set_topics_best_effort(repo["owner"] or owner, repo["name"])
+            return repo
+        if status == 422 and owner:
+            existing = self.get_repo(owner, target)
+            if existing:
+                existing["created"] = False
+                return existing
+        if status == 401:
+            raise ValueError("GitHub 登录凭据已过期，请重新登录")
+        if status == 403:
+            raise ValueError("当前 GitHub Token 缺少 `repo` 权限，请重新授权登录")
+        raise ValueError(f"初始化专用云端论文库 {target} 失败：{data.get('message') or f'HTTP {status}'}")
+
+    def list_workspace_papers(
+        self,
+        owner: str,
+        repo_name: str = WORKSPACE_REPO_NAME,
+        branch: str = "main",
+    ) -> List[Dict[str, object]]:
+        """List paper subfolders inside ONLY `<owner>/hachimitex-workspace` (never scans other repos)."""
+        ref = (branch or "main").strip()
+        tree_url = f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo_name)}/git/trees/{urllib.parse.quote(ref)}?recursive=1"
+        status, data = _http_json(tree_url, headers=self._headers(), timeout=18)
+        if status in (404, 409):
+            # 409 = empty repo with no commits yet
+            return []
+        if status == 401:
+            raise ValueError("GitHub 登录凭据已过期，请重新登录")
+        if status >= 400:
+            raise ValueError(f"读取云端论文空间失败：{data.get('message') or status}")
+
+        tree_items = data.get("tree") if isinstance(data.get("tree"), list) else []
+        manifest_meta: Dict[str, Dict[str, object]] = {}
+        has_manifest = any(
+            isinstance(it, dict) and str(it.get("path") or "") == WORKSPACE_MANIFEST_FILE
+            for it in tree_items
+        )
+        if has_manifest:
+            m_url = f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo_name)}/contents/{WORKSPACE_MANIFEST_FILE}?ref={urllib.parse.quote(ref)}"
+            ms, mdata = _http_json(m_url, headers=self._headers(), timeout=12)
+            if ms == 200 and isinstance(mdata.get("content"), str):
+                try:
+                    raw_txt = base64.b64decode(mdata["content"]).decode("utf-8", errors="replace")
+                    parsed = json.loads(raw_txt)
+                    if isinstance(parsed, dict) and isinstance(parsed.get("papers"), dict):
+                        manifest_meta = parsed["papers"]
+                except Exception:
+                    pass
+
+        by_folder: Dict[str, List[str]] = {}
+        for it in tree_items:
+            if not isinstance(it, dict) or it.get("type") != "blob":
+                continue
+            rel = str(it.get("path") or "")
+            if "/" not in rel:
+                continue
+            top, rest = rel.split("/", 1)
+            if not top or top.startswith(".") or top == "_build":
+                continue
+            by_folder.setdefault(top, []).append(rest)
+
+        papers: List[Dict[str, object]] = []
+        for folder, files in sorted(by_folder.items()):
+            meta = manifest_meta.get(folder) if isinstance(manifest_meta.get(folder), dict) else {}
+            tex_files = [f for f in files if f.lower().endswith(".tex")]
+            main_file = str(meta.get("main_file") or "")
+            if not main_file or main_file not in files:
+                if "main.tex" in tex_files:
+                    main_file = "main.tex"
+                elif tex_files:
+                    main_file = sorted(tex_files)[0]
+                else:
+                    main_file = "main.tex"
+            papers.append(
+                {
+                    "folder": folder,
+                    "name": str(meta.get("name") or folder),
+                    "main_file": main_file,
+                    "file_count": len(files),
+                    "has_tex": bool(tex_files),
+                    "updated_at": str(meta.get("updated_at") or ""),
+                }
+            )
+        return papers
+
+    def download_workspace_subfolder(
+        self,
+        owner: str,
+        repo_name: str,
+        ref: str,
+        folder: str,
+        dest_dir: Path,
+        timeout: int = 60,
+    ) -> int:
+        """Extract ONLY a single paper subfolder from `<owner>/hachimitex-workspace` zipball (zero-Git fallback)."""
+        branch_part = f"/{urllib.parse.quote(ref)}" if ref else ""
+        url = f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo_name)}/zipball{branch_part}"
+        req = urllib.request.Request(url, headers=self._headers(), method="GET")
+        ctx = ssl.create_default_context()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                raw_zip = resp.read()
+        except urllib.error.HTTPError as exc:
+            raise ValueError(f"下载云端论文包失败（HTTP {exc.code}）") from exc
+        except urllib.error.URLError as exc:
+            raise ValueError(f"无法连接 GitHub 下载云端论文：{exc.reason}") from exc
+
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_resolved = dest_dir.resolve()
+        extracted = 0
+        with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+            for member in zf.infolist():
+                if member.is_dir():
+                    continue
+                parts = Path(member.filename).parts
+                if len(parts) <= 2 or parts[1] != folder:
+                    continue
+                rel_path = Path(*parts[2:])
                 target = (dest_dir / rel_path).resolve()
                 if dest_resolved not in target.parents and target != dest_resolved:
                     continue

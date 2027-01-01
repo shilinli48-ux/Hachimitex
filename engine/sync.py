@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -27,6 +28,8 @@ from .github_sync import (
     DEFAULT_GITHUB_OAUTH_PROXY,
     GITHUB_API_BASE,
     GITHUB_TOKEN_KEY,
+    WORKSPACE_MANIFEST_FILE,
+    WORKSPACE_REPO_NAME,
     GitHubClient,
     build_github_git_env,
     detect_local_gh_cli,
@@ -134,6 +137,7 @@ class WorkspaceStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.projects_dir = self.data_dir / "projects"
         self.projects_dir.mkdir(parents=True, exist_ok=True)
+        self.workspace_repo_dir = self.data_dir / "workspace_repo"
         self.vault_dir = self.data_dir / "cloud_vault"
         self.vault_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "hachimitex.db"
@@ -174,6 +178,16 @@ class WorkspaceStore:
                     message TEXT NOT NULL,
                     content_hash TEXT NOT NULL,
                     files_json TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS project_comments (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    line INTEGER NOT NULL DEFAULT 1,
+                    quote TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL,
+                    resolved INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL
                 );
                 """
@@ -590,6 +604,129 @@ class WorkspaceStore:
             conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (time.time(), project_id))
             conn.commit()
 
+    def set_project_main_file(self, project_id: str, main_file: str) -> Dict[str, object]:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError("项目不存在")
+        clean_rel = (main_file or "").strip().replace("\\", "/")
+        if not clean_rel or not clean_rel.endswith(".tex"):
+            raise ValueError("编译主文件必须是 .tex 文件")
+        target = (Path(str(proj["path"])) / clean_rel).resolve()
+        root = Path(str(proj["path"])).resolve()
+        if root not in target.parents and target != root:
+            raise ValueError("非法主文件路径")
+        if not target.is_file():
+            raise ValueError(f"文件不存在：{clean_rel}")
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE projects SET main_file = ?, updated_at = ? WHERE id = ?",
+                (clean_rel, time.time(), project_id),
+            )
+            conn.commit()
+        return self.get_project(project_id) or {}
+
+    # ---------- Non-Intrusive Project Comments & TODOs (Never pollutes .tex files!) ----------
+    def list_comments(self, project_id: str) -> List[Dict[str, object]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, project_id, file_path, line, quote, note, resolved, created_at "
+                "FROM project_comments WHERE project_id = ? ORDER BY resolved ASC, created_at DESC",
+                (project_id,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["resolved"] = bool(d["resolved"])
+                out.append(d)
+            return out
+
+    def add_comment(self, project_id: str, file_path: str, line: int, quote: str, note: str) -> Dict[str, object]:
+        clean_note = (note or "").strip()
+        if not clean_note:
+            raise ValueError("批注内容不能为空")
+        cid = f"cmt_{int(time.time() * 1000)}_{os.urandom(2).hex()}"
+        now = time.time()
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO project_comments (id, project_id, file_path, line, quote, note, resolved, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+                (cid, project_id, (file_path or "main.tex").strip(), max(1, int(line or 1)), (quote or "")[:200], clean_note[:1000], now),
+            )
+            conn.commit()
+        return {
+            "id": cid,
+            "project_id": project_id,
+            "file_path": (file_path or "main.tex").strip(),
+            "line": max(1, int(line or 1)),
+            "quote": (quote or "")[:200],
+            "note": clean_note[:1000],
+            "resolved": False,
+            "created_at": now,
+        }
+
+    def toggle_comment(self, project_id: str, comment_id: str) -> Dict[str, object]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT resolved FROM project_comments WHERE id = ? AND project_id = ?",
+                (comment_id, project_id),
+            ).fetchone()
+            if not row:
+                raise ValueError("批注不存在")
+            nxt = 0 if row["resolved"] else 1
+            conn.execute("UPDATE project_comments SET resolved = ? WHERE id = ?", (nxt, comment_id))
+            conn.commit()
+        return {"ok": True, "id": comment_id, "resolved": bool(nxt)}
+
+    def delete_comment(self, project_id: str, comment_id: str) -> Dict[str, object]:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM project_comments WHERE id = ? AND project_id = ?", (comment_id, project_id))
+            conn.commit()
+        return {"ok": True, "id": comment_id}
+
+    def get_snapshot_files(self, project_id: str, snapshot_id: str) -> Dict[str, str]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT files_json FROM snapshots WHERE id = ? AND project_id = ?",
+                (snapshot_id, project_id),
+            ).fetchone()
+            if not row:
+                raise ValueError("快照不存在")
+            data = json.loads(row["files_json"])
+            return data if isinstance(data, dict) else {}
+
+    def git_list_commits(self, project_id: str, limit: int = 20) -> List[Dict[str, str]]:
+        proj = self.get_project(project_id)
+        if not proj or not find_git_bin():
+            return []
+        proj_dir = Path(str(proj["path"]))
+        ws_folder = self._workspace_folder_of(proj_dir)
+        args = ["log", f"-{max(1, min(50, limit))}", "--format=%H|%h|%s|%cr"]
+        if ws_folder:
+            args.extend(["--", "."])
+        proc = self._run_git(proj_dir, args)
+        if proc.returncode != 0:
+            return []
+        out: List[Dict[str, str]] = []
+        for ln in (proc.stdout or "").splitlines():
+            parts = ln.split("|", 3)
+            if len(parts) == 4:
+                out.append({"sha": parts[0], "short": parts[1], "message": parts[2], "ago": parts[3]})
+        return out
+
+    def git_show_file(self, project_id: str, rev: str, rel_file: str) -> str:
+        proj = self.get_project(project_id)
+        if not proj or not find_git_bin():
+            raise ValueError("无法读取 Git 历史文件")
+        proj_dir = Path(str(proj["path"]))
+        ws_folder = self._workspace_folder_of(proj_dir)
+        clean_rel = (rel_file or str(proj["main_file"])).strip().replace("\\", "/")
+        git_path = f"{ws_folder}/{clean_rel}" if ws_folder else clean_rel
+        git_cwd = self.workspace_repo_dir if ws_folder else proj_dir
+        proc = self._run_git(git_cwd, ["show", f"{rev}:{git_path}"])
+        if proc.returncode != 0:
+            raise ValueError(f"历史提交 {rev[:7]} 中不存在文件 {clean_rel}")
+        return proc.stdout or ""
+
     # ---------- Snapshots & Rollback ----------
     def _collect_text_files(self, project_dir: Path) -> Dict[str, str]:
         files: Dict[str, str] = {}
@@ -817,19 +954,69 @@ class WorkspaceStore:
             return f"https://github.com/{path}"
         return ""
 
+    def _workspace_folder_of(self, proj_dir: Path) -> Optional[str]:
+        """Return the top-level folder slug if `proj_dir` lives inside the single `workspace_repo`, else None."""
+        try:
+            ws_root = self.workspace_repo_dir.resolve()
+            resolved = proj_dir.resolve()
+            if ws_root in resolved.parents:
+                rel = resolved.relative_to(ws_root)
+                if rel.parts:
+                    return rel.parts[0]
+        except OSError:
+            pass
+        return None
+
+    def _read_workspace_manifest(self) -> Dict[str, object]:
+        mf = self.workspace_repo_dir / WORKSPACE_MANIFEST_FILE
+        if mf.is_file():
+            try:
+                data = json.loads(mf.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("papers"), dict):
+                    return data
+            except (OSError, json.JSONDecodeError):
+                pass
+        return {"version": 1, "papers": {}}
+
+    def _write_workspace_manifest(self, manifest: Dict[str, object]) -> None:
+        self.workspace_repo_dir.mkdir(parents=True, exist_ok=True)
+        mf = self.workspace_repo_dir / WORKSPACE_MANIFEST_FILE
+        mf.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    @staticmethod
+    def _detect_main_tex(folder_dir: Path) -> str:
+        tex_files = sorted(folder_dir.glob("*.tex"))
+        if not tex_files:
+            tex_files = sorted(folder_dir.rglob("*.tex"))
+        for tf in tex_files:
+            try:
+                if "\\documentclass" in tf.read_text(encoding="utf-8", errors="ignore"):
+                    return str(tf.relative_to(folder_dir)).replace("\\", "/")
+            except OSError:
+                pass
+        if tex_files:
+            return str(tex_files[0].relative_to(folder_dir)).replace("\\", "/")
+        return "main.tex"
+
     def git_status(self, project_id: str) -> Dict[str, object]:
         proj = self.get_project(project_id)
         if not proj:
             raise ValueError("项目不存在")
         proj_dir = Path(str(proj["path"]))
+        ws_folder = self._workspace_folder_of(proj_dir)
         suggested_repo = sanitize_repo_name(str(proj.get("name") or ""), str(proj.get("id") or ""))
         git_bin = find_git_bin()
         if not git_bin:
-            return {"git_available": False, "is_repo": False, "suggested_repo_name": suggested_repo}
+            return {
+                "git_available": False,
+                "is_repo": False,
+                "is_workspace": bool(ws_folder),
+                "workspace_folder": ws_folder or "",
+                "suggested_repo_name": suggested_repo,
+            }
 
         is_repo = (proj_dir / ".git").exists()
         if not is_repo:
-            # Check if inside a parent git repo
             probe = self._run_git(proj_dir, ["rev-parse", "--is-inside-work-tree"])
             is_repo = probe.returncode == 0 and probe.stdout.strip() == "true"
 
@@ -837,6 +1024,8 @@ class WorkspaceStore:
             return {
                 "git_available": True,
                 "is_repo": False,
+                "is_workspace": False,
+                "workspace_folder": "",
                 "branch": "",
                 "remote_url": "",
                 "remote_html_url": "",
@@ -855,10 +1044,13 @@ class WorkspaceStore:
         rem_proc = self._run_git(proj_dir, ["remote", "get-url", "origin"])
         remote_url = rem_proc.stdout.strip() if rem_proc.returncode == 0 else ""
 
-        st_proc = self._run_git(proj_dir, ["status", "--porcelain"])
+        # Scope status & log to this paper's subfolder when inside the single hachimitex-workspace repo
+        st_args = ["status", "--porcelain", "--", "."] if ws_folder else ["status", "--porcelain"]
+        st_proc = self._run_git(proj_dir, st_args)
         dirty_files = [ln[3:].strip() for ln in (st_proc.stdout or "").splitlines() if ln.strip()]
 
-        log_proc = self._run_git(proj_dir, ["log", "-1", "--format=%h|%s|%cr"])
+        log_args = ["log", "-1", "--format=%h|%s|%cr", "--", "."] if ws_folder else ["log", "-1", "--format=%h|%s|%cr"]
+        log_proc = self._run_git(proj_dir, log_args)
         last_commit = None
         if log_proc.returncode == 0 and log_proc.stdout.strip():
             parts = log_proc.stdout.strip().split("|", 2)
@@ -868,6 +1060,8 @@ class WorkspaceStore:
         return {
             "git_available": True,
             "is_repo": True,
+            "is_workspace": bool(ws_folder),
+            "workspace_folder": ws_folder or "",
             "branch": branch,
             "remote_url": remote_url,
             "remote_html_url": self._remote_to_html_url(remote_url),
@@ -927,15 +1121,34 @@ class WorkspaceStore:
         if self._run_git(proj_dir, ["config", "user.email"]).returncode != 0:
             self._run_git(proj_dir, ["config", "user.email", fallback_email])
 
-        add_p = self._run_git(proj_dir, ["add", "-A"])
+        ws_folder = self._workspace_folder_of(proj_dir)
+        git_cwd = self.workspace_repo_dir if ws_folder else proj_dir
+
+        if ws_folder:
+            # Keep manifest fresh for this paper folder
+            mf = self._read_workspace_manifest()
+            papers_map = mf.setdefault("papers", {})
+            if isinstance(papers_map, dict):
+                papers_map[ws_folder] = {
+                    "name": str(proj["name"]),
+                    "main_file": str(proj["main_file"]),
+                    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                }
+                self._write_workspace_manifest(mf)
+            stage_paths = [ws_folder, WORKSPACE_MANIFEST_FILE]
+            if (self.workspace_repo_dir / ".gitignore").exists():
+                stage_paths.append(".gitignore")
+            add_p = self._run_git(git_cwd, ["add", "-A", "--"] + stage_paths)
+        else:
+            add_p = self._run_git(git_cwd, ["add", "-A"])
         if add_p.returncode != 0:
             raise ValueError(f"git add 失败：{add_p.stderr.strip()}")
 
-        commit_msg = message.strip() or "Update from Hachimitex"
+        commit_msg = message.strip() or (f"Sync {proj['name']} from Hachimitex" if ws_folder else "Update from Hachimitex")
         committed = False
-        diff_cached = self._run_git(proj_dir, ["diff", "--cached", "--quiet"])
+        diff_cached = self._run_git(git_cwd, ["diff", "--cached", "--quiet"])
         if diff_cached.returncode != 0:
-            cm_p = self._run_git(proj_dir, ["commit", "-m", commit_msg])
+            cm_p = self._run_git(git_cwd, ["commit", "-m", commit_msg])
             if cm_p.returncode != 0:
                 raise ValueError(f"git commit 失败：{(cm_p.stderr or cm_p.stdout).strip()}")
             committed = True
@@ -948,8 +1161,17 @@ class WorkspaceStore:
         pushed = False
         note = ""
         if remote_url:
+            if ws_folder:
+                # Rebase onto latest cloud workspace before push so concurrent edits on different papers never clash
+                self._run_git(
+                    git_cwd,
+                    ["pull", "--rebase", "--autostash", "origin", branch],
+                    timeout=45,
+                    remote_url=remote_url,
+                    use_github_auth=True,
+                )
             push_p = self._run_git(
-                proj_dir,
+                git_cwd,
                 ["push", "-u", "origin", branch],
                 timeout=60,
                 remote_url=remote_url,
@@ -959,9 +1181,9 @@ class WorkspaceStore:
                 err = (push_p.stderr or push_p.stdout).strip()
                 raise ValueError(f"已本地提交，但推送到远程失败：{err[:300]}")
             pushed = True
-            note = f"已推送至 origin/{branch}"
+            note = f"已同步至专属云端空间 {WORKSPACE_REPO_NAME}/{ws_folder}" if ws_folder else f"已推送至 origin/{branch}"
         else:
-            note = "已提交到本地 Git 仓库（登录 GitHub 一键建库或填写远程 URL 后即可同步到云端）"
+            note = "已提交到本地 Git 仓库（登录 GitHub 后可一键加入专属云端空间）"
 
         return {
             "ok": True,
@@ -1214,14 +1436,361 @@ class WorkspaceStore:
             "message": msg,
         }
 
+    # ---------- Single Dedicated Private Workspace Repo (Zero /user/repos Scan!) ----------
+    def _ensure_local_workspace_checkout(
+        self,
+        repo: Dict[str, object],
+        pull: bool = True,
+    ) -> Tuple[bool, str]:
+        """Clone or pull the single `<owner>/hachimitex-workspace` repo into `~/.hachimitex/workspace_repo`."""
+        git_bin = find_git_bin()
+        if not git_bin:
+            return False, "未安装 Git（可直连只读打开云端论文，安装 Git 后支持双向同步）"
+
+        clone_url = str(repo.get("clone_url") or "").strip()
+        branch = str(repo.get("default_branch") or "main").strip() or "main"
+        if not clone_url:
+            return False, "缺少云端空间仓库地址"
+
+        token, _ = self.resolve_github_token()
+        ws_dir = self.workspace_repo_dir
+
+        if not (ws_dir / ".git").exists():
+            if ws_dir.exists() and any(ws_dir.iterdir()):
+                shutil.rmtree(ws_dir, ignore_errors=True)
+            ws_dir.parent.mkdir(parents=True, exist_ok=True)
+            env = build_github_git_env(os.environ, token, remote_url=clone_url)
+            kwargs: Dict[str, object] = {}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            proc = subprocess.run(
+                [git_bin, "clone", clone_url, str(ws_dir)],
+                env=env,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+                **kwargs,
+            )
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout).strip()
+                raise ValueError(f"初始化本地云端空间失败：{err[:260]}")
+        elif pull:
+            # Ensure origin points to the current user's workspace repo
+            cur_rem = self._run_git(ws_dir, ["remote", "get-url", "origin"]).stdout.strip()
+            if cur_rem and cur_rem.rstrip("/").lower() != clone_url.rstrip("/").lower():
+                self._run_git(ws_dir, ["remote", "set-url", "origin", clone_url])
+            self._run_git(
+                ws_dir,
+                ["pull", "--rebase", "--autostash", "origin", branch],
+                timeout=45,
+                remote_url=clone_url,
+                use_github_auth=True,
+            )
+
+        # Guarantee clean LaTeX .gitignore & git identity
+        gi = ws_dir / ".gitignore"
+        if not gi.exists():
+            gi.write_text(LATEX_GITIGNORE, encoding="utf-8")
+        gh_st = self.get_github_status(include_gh_cli=False)
+        fallback_name = str(gh_st.get("name") or gh_st.get("login") or "Hachimitex Author")
+        fallback_email = str(gh_st.get("email") or "author@hachimitex.local")
+        if self._run_git(ws_dir, ["config", "user.name"]).returncode != 0:
+            self._run_git(ws_dir, ["config", "user.name", fallback_name])
+        if self._run_git(ws_dir, ["config", "user.email"]).returncode != 0:
+            self._run_git(ws_dir, ["config", "user.email", fallback_email])
+        return True, "ok"
+
+    def github_get_workspace(self, sync_local: bool = False, api_base: str = GITHUB_API_BASE) -> Dict[str, object]:
+        """Connect to the single dedicated private `<owner>/hachimitex-workspace` repo (ZERO /user/repos scan!)."""
+        token, _ = self.resolve_github_token()
+        gh_st = self.get_github_status(include_gh_cli=False)
+        if not token or not gh_st.get("logged_in"):
+            raise ValueError("请先登录 GitHub 账号")
+
+        owner = str(gh_st.get("login") or "").strip()
+        client = GitHubClient(token, api_base=api_base)
+        repo = client.ensure_workspace_repo(owner_login=owner, repo_name=WORKSPACE_REPO_NAME, private=True)
+        branch = str(repo.get("default_branch") or "main")
+
+        local_synced = False
+        sync_note = ""
+        if sync_local and find_git_bin():
+            try:
+                local_synced, sync_note = self._ensure_local_workspace_checkout(repo, pull=True)
+            except Exception as exc:
+                sync_note = str(exc)
+
+        papers = client.list_workspace_papers(owner=str(repo.get("owner") or owner), repo_name=str(repo["name"]), branch=branch)
+
+        # Also include any local workspace folders not pushed yet
+        seen_folders = {str(p["folder"]) for p in papers}
+        if (self.workspace_repo_dir / ".git").exists():
+            mf = self._read_workspace_manifest()
+            pmap = mf.get("papers") if isinstance(mf.get("papers"), dict) else {}
+            for child in sorted(self.workspace_repo_dir.iterdir()):
+                if not child.is_dir() or child.name.startswith(".") or child.name == "_build":
+                    continue
+                if child.name not in seen_folders:
+                    meta = pmap.get(child.name) if isinstance(pmap.get(child.name), dict) else {}
+                    papers.append(
+                        {
+                            "folder": child.name,
+                            "name": str(meta.get("name") or child.name),
+                            "main_file": str(meta.get("main_file") or self._detect_main_tex(child)),
+                            "file_count": sum(1 for _ in child.rglob("*") if _.is_file()),
+                            "has_tex": bool(list(child.rglob("*.tex"))),
+                            "updated_at": str(meta.get("updated_at") or ""),
+                            "local_only_unpushed": True,
+                        }
+                    )
+
+        # Match each workspace paper folder to any locally registered project
+        local_by_folder: Dict[str, Dict[str, object]] = {}
+        for proj in self.list_projects():
+            if not proj.get("exists"):
+                continue
+            pdir = Path(str(proj["path"]))
+            wf = self._workspace_folder_of(pdir)
+            if wf:
+                local_by_folder[wf] = proj
+            elif str(proj.get("template_id") or "") == f"ws:{pdir.name}":
+                local_by_folder[pdir.name] = proj
+
+        for p in papers:
+            matched = local_by_folder.get(str(p["folder"]))
+            p["local_project_id"] = matched["id"] if matched else None
+            p["local_project_name"] = matched["name"] if matched else None
+
+        return {
+            "ok": True,
+            "repo": repo,
+            "git_available": bool(find_git_bin()),
+            "local_synced": local_synced,
+            "sync_note": sync_note,
+            "papers": papers,
+        }
+
+    def github_open_workspace_paper(
+        self,
+        folder: str,
+        display_name: str = "",
+        api_base: str = GITHUB_API_BASE,
+    ) -> Dict[str, object]:
+        """Open a paper folder from `<owner>/hachimitex-workspace` (uses git checkout or zero-Git zipball)."""
+        clean_folder = re.sub(r"[^a-zA-Z0-9._-]+", "-", (folder or "").strip()).strip("-.")
+        if not clean_folder:
+            raise ValueError("缺少云端论文目录名")
+
+        token, _ = self.resolve_github_token()
+        gh_st = self.get_github_status(include_gh_cli=False)
+        if not token or not gh_st.get("logged_in"):
+            raise ValueError("请先登录 GitHub 账号")
+
+        owner = str(gh_st.get("login") or "").strip()
+        client = GitHubClient(token, api_base=api_base)
+        repo = client.ensure_workspace_repo(owner_login=owner, repo_name=WORKSPACE_REPO_NAME, private=True)
+        branch = str(repo.get("default_branch") or "main")
+
+        git_bin = find_git_bin()
+        if git_bin:
+            self._ensure_local_workspace_checkout(repo, pull=True)
+            dest_dir = self.workspace_repo_dir / clean_folder
+            if not dest_dir.is_dir():
+                raise ValueError(f"云端空间中未找到论文目录 {clean_folder}")
+            opened_via = "git"
+        else:
+            dest_dir = self.projects_dir / clean_folder
+            client.download_workspace_subfolder(
+                owner=str(repo.get("owner") or owner),
+                repo_name=str(repo["name"]),
+                ref=branch,
+                folder=clean_folder,
+                dest_dir=dest_dir,
+            )
+            opened_via = "zipball"
+
+        # Check if already registered in SQLite
+        for proj in self.list_projects():
+            try:
+                if Path(str(proj["path"])).resolve() == dest_dir.resolve():
+                    self.touch_project(str(proj["id"]))
+                    return {
+                        "ok": True,
+                        "already_exists": True,
+                        "opened_via": opened_via,
+                        "project": self.get_project(str(proj["id"])),
+                        "message": f"已同步并打开云端论文「{proj['name']}」",
+                    }
+            except OSError:
+                pass
+
+        mf = self._read_workspace_manifest() if git_bin else {}
+        pmap = mf.get("papers") if isinstance(mf.get("papers"), dict) else {}
+        meta = pmap.get(clean_folder) if isinstance(pmap.get(clean_folder), dict) else {}
+        label = (display_name or str(meta.get("name") or "") or clean_folder).strip()
+        main_file = str(meta.get("main_file") or "")
+        if not main_file or not (dest_dir / main_file).is_file():
+            main_file = self._detect_main_tex(dest_dir)
+        if not (dest_dir / main_file).is_file():
+            (dest_dir / "main.tex").write_text(
+                "\\documentclass{article}\n\\begin{document}\nHello from Hachimitex.\n\\end{document}\n",
+                encoding="utf-8",
+            )
+            main_file = "main.tex"
+
+        proj_id = f"ws_{sanitize_repo_name(clean_folder, prefix='')}_{os.urandom(3).hex()}"
+        proj = self.register_project(proj_id, label, dest_dir, main_file, f"ws:{clean_folder}")
+        msg = (
+            f"已从专属云端空间打开「{label}」（未安装 Git，安装 Git 后可双向同步）"
+            if opened_via == "zipball"
+            else f"已从专属云端空间同步并打开「{label}」"
+        )
+        return {"ok": True, "already_exists": False, "opened_via": opened_via, "project": proj, "message": msg}
+
+    def github_add_project_to_workspace(
+        self,
+        project_id: str,
+        folder_name: str = "",
+        api_base: str = GITHUB_API_BASE,
+    ) -> Dict[str, object]:
+        """Add an existing local project into `<owner>/hachimitex-workspace/<folder>/` and push immediately."""
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError("项目不存在")
+        token, _ = self.resolve_github_token()
+        gh_st = self.get_github_status(include_gh_cli=False)
+        if not token or not gh_st.get("logged_in"):
+            raise ValueError("请先登录 GitHub 账号")
+        if not find_git_bin():
+            raise ValueError("推送论文到云端空间需要本机安装 Git（Windows 运行 winget install Git.Git）")
+
+        proj_dir = Path(str(proj["path"]))
+        existing_ws_folder = self._workspace_folder_of(proj_dir)
+        if existing_ws_folder:
+            push_res = self.git_commit_and_push(project_id, message=f"Sync {proj['name']} to Hachimitex workspace")
+            return {
+                "ok": True,
+                "folder": existing_ws_folder,
+                "project": self.get_project(project_id),
+                "push_result": push_res,
+                "status": push_res["status"],
+                "message": f"已同步到专属云端空间 {WORKSPACE_REPO_NAME}/{existing_ws_folder}",
+            }
+
+        owner = str(gh_st.get("login") or "").strip()
+        client = GitHubClient(token, api_base=api_base)
+        repo = client.ensure_workspace_repo(owner_login=owner, repo_name=WORKSPACE_REPO_NAME, private=True)
+        self._ensure_local_workspace_checkout(repo, pull=True)
+
+        base_slug = sanitize_repo_name(folder_name or str(proj["name"]), project_id=str(proj["id"]), prefix="")
+        target_folder = base_slug
+        target_dir = self.workspace_repo_dir / target_folder
+        idx = 2
+        while target_dir.exists():
+            target_folder = f"{base_slug}-{idx}"
+            target_dir = self.workspace_repo_dir / target_folder
+            idx += 1
+
+        target_dir.mkdir(parents=True, exist_ok=True)
+        copied = 0
+        for rel, src_path in self._collect_sync_files(proj_dir):
+            dst = target_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_path, dst)
+            copied += 1
+
+        # Update project path in SQLite to live inside workspace_repo/<target_folder> (external dirs stay untouched as backup!)
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE projects SET path = ?, updated_at = ? WHERE id = ?",
+                (str(target_dir.resolve()), time.time(), project_id),
+            )
+            conn.commit()
+
+        push_res = self.git_commit_and_push(project_id, message=f"Add paper {proj['name']} to workspace")
+        return {
+            "ok": True,
+            "folder": target_folder,
+            "copied_files": copied,
+            "repo": repo,
+            "project": self.get_project(project_id),
+            "push_result": push_res,
+            "status": push_res["status"],
+            "message": f"已加入专属云端空间 {repo.get('full_name') or WORKSPACE_REPO_NAME}/{target_folder} 并完成首次同步",
+        }
+
+    def github_import_repo_url(self, repo_input: str, api_base: str = GITHUB_API_BASE) -> Dict[str, object]:
+        """Advanced: import a standalone Git repository by explicit URL or `owner/repo` shorthand (no /user/repos scan)."""
+        raw = (repo_input or "").strip()
+        if not raw:
+            raise ValueError("请输入 Git 仓库地址（例如 https://github.com/user/paper 或 user/paper）")
+
+        owner = ""
+        repo_name = ""
+        clone_url = raw
+        if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", raw):
+            owner, repo_name = raw.split("/", 1)
+            if repo_name.endswith(".git"):
+                repo_name = repo_name[:-4]
+            clone_url = f"https://github.com/{owner}/{repo_name}.git"
+        else:
+            # Extract repo name from URL
+            tail = raw.rstrip("/").rsplit("/", 1)[-1]
+            repo_name = tail[:-4] if tail.endswith(".git") else tail
+            if "github.com/" in raw:
+                gh_tail = raw.split("github.com/", 1)[1].strip("/")
+                if gh_tail.endswith(".git"):
+                    gh_tail = gh_tail[:-4]
+                parts = gh_tail.split("/", 1)
+                if len(parts) == 2:
+                    owner, repo_name = parts[0], parts[1]
+                    if not clone_url.endswith(".git"):
+                        clone_url = f"https://github.com/{owner}/{repo_name}.git"
+
+        return self.github_clone_repo(
+            clone_url=clone_url,
+            repo_name=repo_name or "paper",
+            display_name=repo_name or "paper",
+            owner=owner,
+            default_branch="",
+            api_base=api_base,
+        )
+
     def github_sync_all_local(self) -> Dict[str, object]:
-        """Pull latest commits for every locally registered GitHub-bound project with a clean working tree."""
+        """Pull latest commits for the single workspace repo and any legacy standalone Git repos."""
         pulled: List[str] = []
         skipped: List[str] = []
+        ws_pulled = False
+
+        # 1. Pull single dedicated workspace repo once if checked out
+        if (self.workspace_repo_dir / ".git").exists() and find_git_bin():
+            try:
+                rem = self._run_git(self.workspace_repo_dir, ["remote", "get-url", "origin"]).stdout.strip()
+                br = self._run_git(self.workspace_repo_dir, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip() or "main"
+                if rem:
+                    p = self._run_git(
+                        self.workspace_repo_dir,
+                        ["pull", "--rebase", "--autostash", "origin", br],
+                        timeout=45,
+                        remote_url=rem,
+                        use_github_auth=True,
+                    )
+                    if p.returncode == 0:
+                        ws_pulled = True
+                        pulled.append(f"云端工作区 ({WORKSPACE_REPO_NAME})")
+                    else:
+                        skipped.append(f"{WORKSPACE_REPO_NAME}（{(p.stderr or p.stdout).strip()[:40]}）")
+            except Exception as exc:
+                skipped.append(f"{WORKSPACE_REPO_NAME}（{str(exc)[:40]}）")
+
+        # 2. Pull any standalone legacy Git projects
         for proj in self.list_projects():
             if not proj.get("exists"):
                 continue
             pid = str(proj["id"])
+            if self._workspace_folder_of(Path(str(proj["path"]))):
+                continue
             try:
                 st = self.git_status(pid)
                 if not (st.get("is_repo") and st.get("remote_url")):
@@ -1233,4 +1802,4 @@ class WorkspaceStore:
                 pulled.append(str(proj["name"]))
             except Exception as exc:
                 skipped.append(f"{proj['name']}（{str(exc)[:40]}）")
-        return {"ok": True, "pulled": pulled, "skipped": skipped}
+        return {"ok": True, "workspace_pulled": ws_pulled, "pulled": pulled, "skipped": skipped}

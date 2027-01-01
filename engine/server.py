@@ -23,6 +23,12 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
+from .agent import (
+    apply_patch_to_text,
+    run_inline_edit,
+    stream_agent_turn,
+    stream_autofix_loop,
+)
 from .bibtex import (
     add_bibtex_entry_to_project,
     list_project_bib_entries,
@@ -35,6 +41,7 @@ from .bilingual import (
     translate_single_paragraph,
 )
 from .compiler import compile_tex, detect_engines
+from .diff_tools import compute_visual_diff, generate_latexdiff_tex
 from .exporter import export_submission_zip
 from .github_sync import (
     GITHUB_API_BASE,
@@ -46,15 +53,17 @@ from .github_sync import (
     read_gh_cli_token,
     start_device_flow,
 )
+from .health_check import run_paper_health_check
 from .linter import lint_latex
 from .llm import LLMClient, LLMConfig
 from .packages import analyze_packages, inject_missing_packages
 from .parser import parse_latex
 from .sync import WorkspaceStore
 from .synctex import forward_sync, inverse_sync
-from .templates import TEMPLATES
+from .templates import STARTER_TEMPLATE_IDS, TEMPLATES
 from .updater import check_for_updates, download_and_apply_hot_update
 from .version import APP_VERSION
+from .zotero import detect_zotero_sources, read_external_bib_file, read_zotero_sqlite
 
 
 class AppContext:
@@ -79,13 +88,14 @@ class AppContext:
         self._bootstrap_templates()
 
     def _bootstrap_templates(self) -> None:
-        """Seed the 3 built-in real templates on first run so the user can test immediately.
+        """Seed the 3 starter templates on first run so the user can test immediately.
         Register in reverse order so `ieee_conference` (clean compiling paper) has the newest timestamp and opens first.
         """
         existing = {p["id"] for p in self.store.list_projects()}
-        for tpl_id, tpl in reversed(list(TEMPLATES.items())):
-            if tpl_id in existing:
+        for tpl_id in reversed(STARTER_TEMPLATE_IDS):
+            if tpl_id in existing or tpl_id not in TEMPLATES:
                 continue
+            tpl = TEMPLATES[tpl_id]
             pdir = self.store.projects_dir / tpl_id
             pdir.mkdir(parents=True, exist_ok=True)
             for fname, content in tpl["files"].items():
@@ -383,6 +393,21 @@ def make_handler(ctx: AppContext):
             raw = self.rfile.read(length) if length > 0 else b"{}"
             return json.loads(raw.decode("utf-8", errors="replace"))
 
+        def _send_sse_headers(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+        def _write_sse(self, event: str, data: object) -> None:
+            payload = json.dumps(data, ensure_ascii=False)
+            frame = f"event: {event}\ndata: {payload}\n\n".encode("utf-8")
+            self.wfile.write(frame)
+            self.wfile.flush()
+
         def _safe_error_reply(self, exc: Exception) -> None:
             try:
                 if sys.stderr is not None:
@@ -443,6 +468,13 @@ def make_handler(ctx: AppContext):
                 fp = ctx.ui_dir / "index.html"
                 self._send_bytes(200, fp.read_bytes(), "text/html; charset=utf-8")
                 return
+            if path == "/pdf-viewer.html":
+                fp = ctx.ui_dir / "pdf-viewer.html"
+                if fp.is_file():
+                    self._send_bytes(200, fp.read_bytes(), "text/html; charset=utf-8")
+                    return
+                self._send_json(404, {"error": "Not found"})
+                return
             if path.startswith("/static/"):
                 rel = path[len("/static/") :]
                 fp = (ctx.ui_dir / rel).resolve()
@@ -469,7 +501,14 @@ def make_handler(ctx: AppContext):
                         "pdfrender": has_raster,
                         "settings": ctx.store.get_all_settings(),
                         "templates": [
-                            {"id": t["id"], "name": t["name"], "description": t["description"]}
+                            {
+                                "id": t["id"],
+                                "name": t["name"],
+                                "category": t.get("category", "论文模板"),
+                                "badge": t.get("badge", ""),
+                                "preview_kind": t.get("preview_kind", "single_col"),
+                                "description": t["description"],
+                            }
                             for t in TEMPLATES.values()
                         ],
                     },
@@ -507,6 +546,71 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, {"path": rel, "content": _read_text_smart(fp)})
                 return
 
+            m_raw = re.fullmatch(r"/api/projects/([^/]+)/raw", path)
+            if m_raw:
+                proj = ctx.store.get_project(m_raw.group(1))
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                rel = (qs.get("path") or [""])[0]
+                fp = _safe_project_file(Path(str(proj["path"])), rel)
+                if not fp.is_file():
+                    self._send_json(404, {"error": f"文件不存在: {rel}"})
+                    return
+                ctype, _ = mimetypes.guess_type(str(fp))
+                self._send_bytes(200, fp.read_bytes(), ctype or "application/octet-stream", send_body=send_body)
+                return
+
+            m_cmts = re.fullmatch(r"/api/projects/([^/]+)/comments", path)
+            if m_cmts:
+                pid = m_cmts.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                saved_cmts = ctx.store.list_comments(pid)
+                # Also scan inline % TODO / % FIXME / ??? markers in .tex files
+                inline_todos = []
+                pdir = Path(str(proj["path"]))
+                todo_re = re.compile(r"(?:%\s*(?:TODO|FIXME|NOTE)\b[:：\s]*(.*)|\?\?\?)", re.IGNORECASE)
+                if pdir.is_dir():
+                    for tf in sorted(pdir.rglob("*.tex")):
+                        rel_parts = tf.relative_to(pdir).parts
+                        if any(part.startswith(".") or part == "_build" for part in rel_parts):
+                            continue
+                        rel_p = str(tf.relative_to(pdir)).replace("\\", "/")
+                        try:
+                            for ln, txt in enumerate(tf.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                                if todo_re.search(txt):
+                                    inline_todos.append({"file_path": rel_p, "line": ln, "text": txt.strip()[:120]})
+                        except OSError:
+                            pass
+                self._send_json(200, {"ok": True, "comments": saved_cmts, "inline_todos": inline_todos[:60]})
+                return
+
+            m_hist = re.fullmatch(r"/api/projects/([^/]+)/history", path)
+            if m_hist:
+                pid = m_hist.group(1)
+                if not ctx.store.get_project(pid):
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                snaps = ctx.store.list_snapshots(pid)
+                commits = ctx.store.git_list_commits(pid, limit=20)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "snapshots": snaps,
+                        "commits": commits,
+                        "has_latexdiff_cli": bool(shutil.which("latexdiff")),
+                    },
+                )
+                return
+
+            if path == "/api/zotero/detect":
+                self._send_json(200, detect_zotero_sources())
+                return
+
             m_snaps = re.fullmatch(r"/api/projects/([^/]+)/snapshots", path)
             if m_snaps:
                 self._send_json(200, {"snapshots": ctx.store.list_snapshots(m_snaps.group(1))})
@@ -538,6 +642,12 @@ def make_handler(ctx: AppContext):
             if path == "/api/github/repos":
                 api_base = _safe_github_base((qs.get("api_base") or [""])[0], GITHUB_API_BASE)
                 self._send_json(200, ctx.store.github_list_repos(api_base=api_base))
+                return
+
+            if path == "/api/github/workspace":
+                api_base = _safe_github_base((qs.get("api_base") or [""])[0], GITHUB_API_BASE)
+                sync_local = ((qs.get("sync") or ["0"])[0]).lower() in {"1", "true", "yes"}
+                self._send_json(200, ctx.store.github_get_workspace(sync_local=sync_local, api_base=api_base))
                 return
 
             if path == "/api/github/oauth/web/status":
@@ -1052,6 +1162,147 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, res)
                 return
 
+            # 5b. Vision OCR: Screenshot -> LaTeX Formula or Booktabs Three-Line Table
+            if path == "/api/ai/vision-ocr":
+                t0 = time.time()
+                image_b64 = str(body.get("image_base64") or "").strip()
+                mime_type = str(body.get("mime_type") or "image/png").strip()
+                mode = str(body.get("mode") or "auto").strip().lower()
+                client = LLMClient(ctx.llm_config())
+                res = client.vision_ocr(image_b64, mime_type=mime_type, mode=mode)
+                self._send_json(200, {"ok": True, "elapsed_ms": int((time.time() - t0) * 1000), **res})
+                return
+
+            # 5e. "Cursor for LaTeX" Research Agent — Streaming Chat / Grounded Related Work / Multimodal Image-to-Code
+            if path == "/api/ai/agent/stream":
+                proj_id = str(body.get("project_id") or "").strip()
+                proj = ctx.store.get_project(proj_id) if proj_id else None
+                proj_dir = Path(str(proj["path"])) if proj else (ctx.data_dir / "scratch_proj")
+                main_file = str(proj.get("main_file") or "main.tex") if proj else "main.tex"
+                current_file = str(body.get("current_file") or main_file)
+                current_source = str(body.get("source") or "")
+                cursor_line = int(body.get("cursor_line") or 1)
+                selection = str(body.get("selection") or "")
+                messages = body.get("messages") if isinstance(body.get("messages"), list) else []
+                contexts = body.get("contexts") if isinstance(body.get("contexts"), list) else []
+                mode = str(body.get("mode") or "chat").strip().lower()
+                compile_errors = body.get("compile_errors") if isinstance(body.get("compile_errors"), list) else []
+                raw_log = str(body.get("raw_log") or "")
+                images = body.get("images") if isinstance(body.get("images"), list) else []
+
+                self._send_sse_headers()
+                try:
+                    for ev in stream_agent_turn(
+                        llm_config=ctx.llm_config(),
+                        project_dir=proj_dir,
+                        main_file=main_file,
+                        current_file=current_file,
+                        current_source=current_source,
+                        cursor_line=cursor_line,
+                        selection=selection,
+                        messages=messages,
+                        contexts=contexts,
+                        mode=mode,
+                        compile_errors=compile_errors,
+                        raw_log=raw_log,
+                        images=images,
+                    ):
+                        self._write_sse(str(ev.get("event") or "message"), ev.get("data"))
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+                except Exception as exc:
+                    try:
+                        self._write_sse("error", {"error": str(exc)})
+                    except OSError:
+                        pass
+                return
+
+            # 5f. Cursor-style Inline Edit (⌘I)
+            if path == "/api/ai/inline-edit":
+                current_file = str(body.get("current_file") or "main.tex")
+                selection = str(body.get("selection") or "")
+                instruction = str(body.get("instruction") or "").strip()
+                surrounding = str(body.get("surrounding_context") or "")
+                if not selection.strip():
+                    self._send_json(400, {"error": "请先选中一段 LaTeX 代码或定位到某一行"})
+                    return
+                if not instruction:
+                    self._send_json(400, {"error": "请输入改写指令"})
+                    return
+                res = run_inline_edit(
+                    llm_config=ctx.llm_config(),
+                    current_file=current_file,
+                    selection=selection,
+                    instruction=instruction,
+                    surrounding_context=surrounding,
+                )
+                self._send_json(200, res)
+                return
+
+            # 5g. Autonomous 3-Round Self-Healing Compile Error Loop (SSE)
+            if path == "/api/ai/agent/autofix-loop":
+                proj_id = str(body.get("project_id") or "").strip()
+                proj = ctx.store.get_project(proj_id) if proj_id else None
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                proj_dir = Path(str(proj["path"]))
+                main_file = str(body.get("main_file") or proj.get("main_file") or "main.tex")
+                # Persist latest unsaved main source first if provided
+                if body.get("source") is not None and str(body.get("current_file") or main_file) == main_file:
+                    _safe_project_file(proj_dir, main_file).write_text(str(body["source"]), encoding="utf-8")
+                settings = ctx.store.get_all_settings()["compiler"]
+                engine_pref = str(body.get("engine") or settings.get("engine", "auto"))
+                max_rounds = int(body.get("max_rounds") or 3)
+
+                self._send_sse_headers()
+                try:
+                    for ev in stream_autofix_loop(
+                        llm_config=ctx.llm_config(),
+                        project_dir=proj_dir,
+                        main_file=main_file,
+                        build_root=ctx.build_root,
+                        engine_pref=engine_pref,
+                        pdfrender_bin=ctx.pdfrender_bin,
+                        create_snapshot_cb=lambda msg: ctx.store.create_snapshot(proj_id, msg),
+                        max_rounds=max_rounds,
+                    ):
+                        self._write_sse(str(ev.get("event") or "message"), ev.get("data"))
+                    ctx.store.touch_project(proj_id)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+                except Exception as exc:
+                    try:
+                        self._write_sse("error", {"error": str(exc)})
+                    except OSError:
+                        pass
+                return
+
+            # 5h. Apply a SEARCH/REPLACE patch to any project file safely (supports multi-file edits)
+            if path == "/api/ai/agent/apply-patch":
+                proj_id = str(body.get("project_id") or "").strip()
+                proj = ctx.store.get_project(proj_id) if proj_id else None
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                rel_file = str(body.get("file") or proj.get("main_file") or "main.tex").strip()
+                search_txt = str(body.get("search") or "")
+                replace_txt = str(body.get("replace") or "")
+                pdir = Path(str(proj["path"]))
+                fp = _safe_project_file(pdir, rel_file)
+                if not fp.is_file():
+                    self._send_json(404, {"error": f"找不到目标文件：{rel_file}"})
+                    return
+                orig = _read_text_smart(fp)
+                updated, ok, how = apply_patch_to_text(orig, search_txt, replace_txt)
+                if not ok:
+                    self._send_json(409, {"error": f"未能在 {rel_file} 中匹配到待替换原文（可能该段已被修改），可复制代码手动粘贴"})
+                    return
+                fp.write_text(updated, encoding="utf-8")
+                ctx.store.touch_project(proj_id)
+                self._send_json(200, {"ok": True, "file": rel_file, "match_mode": how, "content": updated})
+                return
+
             # 6. Create project from template or Open existing local LaTeX folder!
             if path == "/api/projects/create":
                 name = str(body.get("name", "未命名论文")).strip() or "未命名论文"
@@ -1062,9 +1313,19 @@ def make_handler(ctx: AppContext):
                 pdir = ctx.store.projects_dir / proj_id
                 pdir.mkdir(parents=True, exist_ok=True)
                 for fname, content in tpl["files"].items():
-                    (pdir / fname).write_text(str(content), encoding="utf-8")
+                    fp = pdir / fname
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_text(str(content), encoding="utf-8")
                 proj = ctx.store.register_project(proj_id, name, pdir, str(tpl["main_file"]), tpl_id)
-                self._send_json(200, {"project": proj})
+                ws_note = ""
+                if body.get("sync_to_workspace"):
+                    try:
+                        ws_res = ctx.store.github_add_project_to_workspace(proj_id)
+                        proj = ws_res.get("project") or proj
+                        ws_note = str(ws_res.get("message") or "")
+                    except Exception as exc:
+                        ws_note = f"本地已建好，同步云端工作区失败：{exc}"
+                self._send_json(200, {"project": proj, "workspace_note": ws_note})
                 return
 
             if path == "/api/projects/open-folder":
@@ -1447,6 +1708,431 @@ def make_handler(ctx: AppContext):
 
             if path == "/api/github/sync-all":
                 self._send_json(200, ctx.store.github_sync_all_local())
+                return
+
+            if path == "/api/github/workspace/sync":
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                self._send_json(200, ctx.store.github_get_workspace(sync_local=True, api_base=api_base))
+                return
+
+            if path == "/api/github/workspace/open":
+                folder = str(body.get("folder") or "").strip()
+                display_name = str(body.get("name") or "").strip()
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                self._send_json(
+                    200,
+                    ctx.store.github_open_workspace_paper(folder=folder, display_name=display_name, api_base=api_base),
+                )
+                return
+
+            m_gh_add_ws = re.fullmatch(r"/api/projects/([^/]+)/github/add-to-workspace", path)
+            if m_gh_add_ws:
+                folder_name = str(body.get("folder_name") or "").strip()
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                self._send_json(
+                    200,
+                    ctx.store.github_add_project_to_workspace(
+                        m_gh_add_ws.group(1),
+                        folder_name=folder_name,
+                        api_base=api_base,
+                    ),
+                )
+                return
+
+            if path == "/api/github/import-url":
+                repo_input = str(body.get("repo_url") or body.get("repo") or "").strip()
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                self._send_json(200, ctx.store.github_import_repo_url(repo_input, api_base=api_base))
+                return
+
+            # 10. In-app Lightweight Hot Updater (~150 KB incremental engine + UI update)
+            # --- 10a. Pre-Submission Paper Health Check ---
+            m_hc = re.fullmatch(r"/api/projects/([^/]+)/health-check", path)
+            if m_hc:
+                pid = m_hc.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                compile_log = str(body.get("compile_log") or "")
+                res = run_paper_health_check(
+                    Path(str(proj["path"])),
+                    main_file=str(proj.get("main_file") or "main.tex"),
+                    compile_log=compile_log,
+                )
+                self._send_json(200, res)
+                return
+
+            # --- 10b. Visual History Diff & One-Click Red/Blue latexdiff Revision PDF ---
+            m_diff = re.fullmatch(r"/api/projects/([^/]+)/diff", path)
+            if m_diff:
+                pid = m_diff.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                rel_file = str(body.get("file") or proj["main_file"])
+                source_kind = str(body.get("source_kind") or body.get("source_type") or "snapshot")
+                ref_id = str(body.get("ref_id") or body.get("ref") or "").strip()
+                cur_fp = _safe_project_file(Path(str(proj["path"])), rel_file)
+                new_text = str(body.get("current_content")) if body.get("current_content") is not None else (_read_text_smart(cur_fp) if cur_fp.is_file() else "")
+                if source_kind == "git":
+                    old_text = ctx.store.git_show_file(pid, ref_id, rel_file)
+                else:
+                    snap_files = ctx.store.get_snapshot_files(pid, ref_id)
+                    if rel_file not in snap_files:
+                        self._send_json(404, {"error": f"该快照中不包含文件 {rel_file}"})
+                        return
+                    old_text = str(snap_files[rel_file])
+                diff_res = compute_visual_diff(old_text, new_text)
+                diff_res["file"] = rel_file
+                diff_res["old_text"] = old_text
+                self._send_json(200, diff_res)
+                return
+
+            m_ldiff = re.fullmatch(r"/api/projects/([^/]+)/latexdiff-pdf", path)
+            if m_ldiff:
+                pid = m_ldiff.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                rel_file = str(body.get("file") or proj["main_file"])
+                source_kind = str(body.get("source_kind") or body.get("source_type") or "snapshot")
+                ref_id = str(body.get("ref_id") or body.get("ref") or "").strip()
+                proj_dir = Path(str(proj["path"]))
+                cur_fp = _safe_project_file(proj_dir, rel_file)
+                new_tex = str(body.get("current_content")) if body.get("current_content") is not None else (_read_text_smart(cur_fp) if cur_fp.is_file() else "")
+                if source_kind == "git":
+                    old_tex = ctx.store.git_show_file(pid, ref_id, rel_file)
+                else:
+                    snap_files = ctx.store.get_snapshot_files(pid, ref_id)
+                    if rel_file not in snap_files:
+                        self._send_json(404, {"error": f"该快照中不包含文件 {rel_file}"})
+                        return
+                    old_tex = str(snap_files[rel_file])
+                diff_tex, diff_engine = generate_latexdiff_tex(old_tex, new_tex)
+                settings = ctx.store.get_all_settings()["compiler"]
+                build_res = compile_tex(
+                    diff_tex,
+                    proj_dir,
+                    ctx.build_root,
+                    rel_file,
+                    str(settings.get("engine", "auto")),
+                    True,
+                    "diff",
+                    ctx.pdfrender_bin,
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": bool(build_res.get("has_pdf")),
+                        "diff_engine": diff_engine,
+                        "build": build_res,
+                        "error": build_res.get("error") if not build_res.get("has_pdf") else None,
+                    },
+                )
+                return
+
+            # --- 10c. Multi-File Long Paper: Global Search/Replace, File Ops, Set Main, Upload ---
+            m_gsearch = re.fullmatch(r"/api/projects/([^/]+)/search", path)
+            if m_gsearch:
+                pid = m_gsearch.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                query = str(body.get("query") or "")
+                if not query:
+                    self._send_json(200, {"ok": True, "matches": [], "total_matches": 0})
+                    return
+                use_regex = bool(body.get("regex", False))
+                case_sens = bool(body.get("case_sensitive", False))
+                flags = 0 if case_sens else re.IGNORECASE
+                try:
+                    pat = re.compile(query if use_regex else re.escape(query), flags)
+                except re.error as exc:
+                    self._send_json(400, {"error": f"正则表达式语法错误：{exc}"})
+                    return
+                pdir = Path(str(proj["path"]))
+                grouped = []
+                total = 0
+                for finfo in _list_project_files(pdir):
+                    if not finfo.get("editable"):
+                        continue
+                    fp = pdir / str(finfo["path"])
+                    try:
+                        lines = _read_text_smart(fp).splitlines()
+                    except OSError:
+                        continue
+                    hits = []
+                    for ln, txt in enumerate(lines, 1):
+                        m = pat.search(txt)
+                        if m:
+                            hits.append({"line": ln, "col": m.start() + 1, "preview": txt[:180]})
+                            total += 1
+                            if total >= 400:
+                                break
+                    if hits:
+                        grouped.append({"file": finfo["path"], "hits": hits})
+                    if total >= 400:
+                        break
+                self._send_json(200, {"ok": True, "matches": grouped, "total_matches": total})
+                return
+
+            m_greplace = re.fullmatch(r"/api/projects/([^/]+)/replace-all", path)
+            if m_greplace:
+                pid = m_greplace.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                query = str(body.get("query") or "")
+                replacement = str(body.get("replacement") or "")
+                if not query:
+                    self._send_json(400, {"error": "请输入要查找的内容"})
+                    return
+                use_regex = bool(body.get("regex", False))
+                case_sens = bool(body.get("case_sensitive", False))
+                flags = 0 if case_sens else re.IGNORECASE
+                try:
+                    pat = re.compile(query if use_regex else re.escape(query), flags)
+                except re.error as exc:
+                    self._send_json(400, {"error": f"正则表达式语法错误：{exc}"})
+                    return
+                ctx.store.create_snapshot(pid, f"全局替换前备份: {query[:24]}")
+                pdir = Path(str(proj["path"]))
+                changed_files = []
+                total_repl = 0
+                for finfo in _list_project_files(pdir):
+                    if not finfo.get("editable"):
+                        continue
+                    fp = pdir / str(finfo["path"])
+                    orig = _read_text_smart(fp)
+                    new_txt, cnt = pat.subn(replacement if use_regex else (lambda _m: replacement), orig)
+                    if cnt > 0:
+                        fp.write_text(new_txt, encoding="utf-8")
+                        changed_files.append({"file": finfo["path"], "count": cnt})
+                        total_repl += cnt
+                ctx.store.touch_project(pid)
+                self._send_json(200, {"ok": True, "changed_files": changed_files, "total_replacements": total_repl})
+                return
+
+            m_frename = re.fullmatch(r"/api/projects/([^/]+)/file/rename", path)
+            if m_frename:
+                pid = m_frename.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                pdir = Path(str(proj["path"]))
+                old_rel = str(body.get("old_path") or "").strip().replace("\\", "/")
+                new_rel = str(body.get("new_path") or "").strip().replace("\\", "/")
+                if not old_rel or not new_rel:
+                    self._send_json(400, {"error": "缺少文件名"})
+                    return
+                old_fp = _safe_project_file(pdir, old_rel)
+                new_fp = _safe_project_file(pdir, new_rel)
+                if not old_fp.exists():
+                    self._send_json(404, {"error": f"源文件不存在：{old_rel}"})
+                    return
+                if new_fp.exists():
+                    self._send_json(400, {"error": f"目标文件已存在：{new_rel}"})
+                    return
+                new_fp.parent.mkdir(parents=True, exist_ok=True)
+                old_fp.rename(new_fp)
+                if str(proj.get("main_file")) == old_rel and new_rel.endswith(".tex"):
+                    ctx.store.set_project_main_file(pid, new_rel)
+                ctx.store.touch_project(pid)
+                self._send_json(
+                    200,
+                    {"ok": True, "new_path": new_rel, "project": ctx.store.get_project(pid), "files": _list_project_files(pdir)},
+                )
+                return
+
+            m_fdel = re.fullmatch(r"/api/projects/([^/]+)/file/delete", path)
+            if m_fdel:
+                pid = m_fdel.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                pdir = Path(str(proj["path"]))
+                rel = str(body.get("path") or "").strip().replace("\\", "/")
+                fp = _safe_project_file(pdir, rel)
+                if not fp.is_file():
+                    self._send_json(404, {"error": f"文件不存在：{rel}"})
+                    return
+                ctx.store.create_snapshot(pid, f"删除文件前备份: {rel}")
+                fp.unlink()
+                ctx.store.touch_project(pid)
+                self._send_json(200, {"ok": True, "files": _list_project_files(pdir)})
+                return
+
+            m_frev = re.fullmatch(r"/api/projects/([^/]+)/file/reveal", path)
+            if m_frev:
+                pid = m_frev.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                pdir = Path(str(proj["path"]))
+                rel = str(body.get("path") or "").strip().replace("\\", "/")
+                fp = _safe_project_file(pdir, rel) if rel else pdir
+                _reveal_file_in_os(fp)
+                self._send_json(200, {"ok": True})
+                return
+
+            m_mkdir = re.fullmatch(r"/api/projects/([^/]+)/mkdir", path)
+            if m_mkdir:
+                pid = m_mkdir.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                pdir = Path(str(proj["path"]))
+                folder = str(body.get("folder") or body.get("rel_path") or "").strip().replace("\\", "/").strip("/")
+                if not folder:
+                    self._send_json(400, {"error": "请输入文件夹名称"})
+                    return
+                target = _safe_project_file(pdir, folder)
+                target.mkdir(parents=True, exist_ok=True)
+                self._send_json(200, {"ok": True, "folder": folder, "files": _list_project_files(pdir)})
+                return
+
+            m_setmain = re.fullmatch(r"/api/projects/([^/]+)/set-main", path)
+            if m_setmain:
+                pid = m_setmain.group(1)
+                main_file = str(body.get("main_file") or "").strip()
+                updated_proj = ctx.store.set_project_main_file(pid, main_file)
+                self._send_json(200, {"ok": True, "project": updated_proj})
+                return
+
+            m_upfile = re.fullmatch(r"/api/projects/([^/]+)/upload-file", path)
+            if m_upfile:
+                pid = m_upfile.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                rel = str(body.get("rel_path") or body.get("filename") or "").strip().replace("\\", "/").lstrip("/")
+                b64_raw = str(body.get("data_base64") or "").strip()
+                if not rel or not b64_raw:
+                    self._send_json(400, {"error": "缺少文件名或内容"})
+                    return
+                if "," in b64_raw and b64_raw.startswith("data:"):
+                    b64_raw = b64_raw.split(",", 1)[1]
+                raw_bytes = base64.b64decode(b64_raw, validate=False)
+                if len(raw_bytes) > 25 * 1024 * 1024:
+                    self._send_json(400, {"error": "单文件不能超过 25 MB"})
+                    return
+                pdir = Path(str(proj["path"]))
+                dest = _safe_project_file(pdir, rel)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(raw_bytes)
+                ctx.store.touch_project(pid)
+                self._send_json(200, {"ok": True, "rel_path": rel, "files": _list_project_files(pdir)})
+                return
+
+            # --- 10d. Project Comments & TODOs ---
+            m_addcmt = re.fullmatch(r"/api/projects/([^/]+)/comments", path)
+            if m_addcmt:
+                pid = m_addcmt.group(1)
+                if not ctx.store.get_project(pid):
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                cmt = ctx.store.add_comment(
+                    pid,
+                    file_path=str(body.get("file_path") or "main.tex"),
+                    line=int(body.get("line") or 1),
+                    quote=str(body.get("quote") or ""),
+                    note=str(body.get("note") or body.get("content") or ""),
+                )
+                self._send_json(200, {"ok": True, "comment": cmt})
+                return
+
+            m_togcmt = re.fullmatch(r"/api/projects/([^/]+)/comments/([^/]+)/toggle", path)
+            if m_togcmt:
+                self._send_json(200, ctx.store.toggle_comment(m_togcmt.group(1), m_togcmt.group(2)))
+                return
+
+            m_delcmt = re.fullmatch(r"/api/projects/([^/]+)/comments/([^/]+)/delete", path)
+            if m_delcmt:
+                self._send_json(200, ctx.store.delete_comment(m_delcmt.group(1), m_delcmt.group(2)))
+                return
+
+            # --- 10e. Local Zotero Library & Better BibTeX Sync ---
+            if path == "/api/zotero/items":
+                source_path = str(body.get("path") or "").strip()
+                query = str(body.get("query") or "").strip()
+                coll_id = body.get("collection_id")
+                if not source_path:
+                    det = detect_zotero_sources()
+                    source_path = str(det.get("sqlite_path") or "") or (
+                        det["bib_files"][0]["path"] if det.get("bib_files") else ""  # type: ignore[index]
+                    )
+                if not source_path:
+                    self._send_json(404, {"error": "本机未检测到 Zotero 数据库或 .bib 导出文件，请手动填入 .bib 文件路径"})
+                    return
+                sp = Path(source_path).expanduser().resolve()
+                if sp.suffix.lower() == ".bib":
+                    res = read_external_bib_file(sp, query=query)
+                else:
+                    res = read_zotero_sqlite(
+                        sp,
+                        query=query,
+                        collection_id=int(coll_id) if (coll_id is not None and str(coll_id).strip() != "") else None,
+                    )
+                self._send_json(200, res)
+                return
+
+            m_zsync = re.fullmatch(r"/api/projects/([^/]+)/zotero/sync", path)
+            if m_zsync:
+                pid = m_zsync.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                entries = body.get("entries") if isinstance(body.get("entries"), list) else []
+                target_bib = str(body.get("bib_file") or "refs.bib").strip() or "refs.bib"
+                pdir = Path(str(proj["path"]))
+                main_f = str(proj.get("main_file") or "main.tex")
+                existing_bib = list_project_bib_entries(pdir, main_f)
+                existing_keys = {str(e.get("key") or "") for e in existing_bib.get("entries", [])}
+                added_cnt = 0
+                skipped_cnt = 0
+                for ent in entries:
+                    if not isinstance(ent, dict) or not ent.get("bibtex"):
+                        continue
+                    ent_key = str(ent.get("key") or "").strip()
+                    if ent_key and ent_key in existing_keys:
+                        skipped_cnt += 1
+                        continue
+                    r = add_bibtex_entry_to_project(
+                        pdir,
+                        bibtex=str(ent["bibtex"]),
+                        bib_file=target_bib,
+                        main_file=main_f,
+                        title=str(ent.get("title") or ""),
+                        doi=str(ent.get("doi") or ""),
+                    )
+                    if r.get("added"):
+                        added_cnt += 1
+                        if r.get("cite_key"):
+                            existing_keys.add(str(r["cite_key"]))
+                    else:
+                        skipped_cnt += 1
+                ctx.store.touch_project(pid)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "bib_file": target_bib,
+                        "added": added_cnt,
+                        "skipped": skipped_cnt,
+                        "message": f"已从 Zotero 同步 {added_cnt} 篇新文献至 {target_bib}" + (f"（跳过 {skipped_cnt} 篇已存在）" if skipped_cnt else ""),
+                    },
+                )
                 return
 
             # 10. In-app Lightweight Hot Updater (~150 KB incremental engine + UI update)

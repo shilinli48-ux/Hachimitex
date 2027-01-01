@@ -1,26 +1,60 @@
 # Hachimitex
 
-> **本地优先、Apple 极简设计的 AI 原生 LaTeX 论文编译工作台（macOS + Windows）**
+> **本地优先、Apple 极简设计的 AI 原生 LaTeX 论文编译工作台（「LaTeX 界的 Cursor」，macOS + Windows）**
 
 ![Hachimitex Icon](ui/assets/icon.png)
 
 ## 官网与下载
 
-- **官网下载页**：https://hachimitex.pages.dev
+- **官网下载页**：https://hachimitex.pages.dev（已开启 Cloudflare 边缘加速与断点续传）
 - **GitHub Releases**：https://github.com/shilinli48-ux/Hachimitex/releases/latest
-  - **macOS（Apple Silicon / Intel 通用版）**：`Hachimitex-macOS.dmg` / `Hachimitex-macOS.zip`（已内置 Tectonic，开箱即编译）
+  - **macOS（Apple Silicon / Intel 通用版）**：`Hachimitex-macOS.dmg` / `Hachimitex-macOS.zip`（已内置 Universal Tectonic 与原生 PDFKit，开箱即编译）
   - **Windows（64 位绿色版）**：`Hachimitex-Windows-x64.zip`（解压后双击 `Hachimitex.exe`，已内置 Tectonic + PyMuPDF + 纯 Python SyncTeX，无需先装 TeX）
+  - **已装老版本（v0.3.5+）**：直接在软件内点「设置 / 帮助 → 检查更新」，1 秒拉取约 300 KB 增量包即可原地升级，所有本地论文、API Key 与登录状态自动保留。
 
-## 核心亮点
+---
 
-- **开箱免装 TeX 编译 + 真模板兼容**：正式安装包已内置轻量级 **Tectonic** 引擎（首次编译按需自动缓存宏包，零配置出 PDF），同时自动优先识别本机 `XeLaTeX` / `pdfLaTeX` / `LuaLaTeX` / `BibTeX` / `Biber`（MiKTeX / MacTeX / TeX Live），完整兼容 IEEEtran、acmart、ctexart 与高校学位论文模板。
-- **实时语法高亮 & 智能补全**：输入 `\`、`\cite{`、`\ref{`、`\begin{`、`\includegraphics{` 自动弹出上下文补全；支持 `⌘F` 查找替换、去宏精准字数统计与 `⌘Z`/`⇧⌘Z` 独立撤销重做栈。
-- **高清分页预览 & SyncTeX 双向跳转**：源码 `⌘J` / `⌘+点击` / 双击行号直达 PDF 高亮位置；PDF 双击 / `⌘+点击` 精准回源码行。
-- **按需单段翻译（保护公式与引用）**：按住 `⌥+点击`（Windows 为 `Alt+点击`）编辑器或 PDF 任意段落，通过 AST 占位符隔离数学公式与引用，支持 DeepSeek / Gemini / OpenAI / Claude / Ollama 本地模型（BYOK，密钥加密存于 macOS 钥匙串 / Windows DPAPI）。
-- **学术文献一键加 BibTeX（`⌘K`）**：并行检索 DBLP / Crossref / arXiv / Semantic Scholar，支持 DOI / arXiv 号一键写入 `.bib` 并插入 `\cite{}`。
-- **截图 `⌘V` 粘贴插图 & arXiv 干净投稿包**：截图直接粘贴保存至 `figures/` 并插入 `figure` 环境；一键导出干净 `.zip` 投稿包（自动剥离 `%` 注释并附带 `.bbl`）。
-- **GitHub 一键登录 & 自动私有库同步**：无设备码一键浏览器授权、自动创建私有同步仓库、编译自动保存后台推送、换电脑在「云端论文库」一键克隆打开。
-- **内置交互式帮助与 LaTeX 速查手册（`⌘/`）**：包含面向小白的 DeepSeek / Google Gemini / 硅基流动 / Ollama API 获取与一键配置教程、76 个可点击插入的数学符号、12 套语法模板、22 个高频学术宏包百科（一键写入导言区）与排错指南。
+## 核心特性（v0.4.0）
+
+### 一、AI 科研 Agent（「LaTeX 界的 Cursor」）
+- **右侧可折叠 AI 对话抽屉（`⌘L` / `Ctrl+L`）**：支持 DeepSeek / Google Gemini / OpenAI / Claude / 硅基流动 / OpenRouter / Ollama 全协议真流式 SSE 吐字与实时 Token 消耗统计；提供 `@选区` / `@当前章节` / `@编译报错` / `@refs.bib` / `@全文` 精准上下文胶囊，只发必要片段大幅省钱。
+- **Diff 补丁卡片 + 行内改写浮条（`⌘I` / `Ctrl+I`）**：AI 修改直接渲染为「红删绿增 Diff 卡片」，支持单处/全部「应用替换」与「应用并重编」，自动进入 `⌘Z` 撤销栈；选中任意段落或公式按 `⌘I` 可呼出行内改写浮条，原地看 Diff 后一键接受。
+- **自动修编译报错闭环（最多 3 轮自愈）**：编译报错时一键点击「🛠️ 自动修报错」，Agent 自动先建安全快照 → 读取 TeX 日志 → 补宏包/修源码 → 自动重编验证，直到编通 PDF。
+- **防幻觉真文献调研 Agent（🔍 调研写综述）**：撰写 Related Work 时强制先调用 DBLP / Crossref / arXiv / Semantic Scholar 检索真实论文并写入项目 `.bib`，再对生成的 `\cite{}` 做门禁核验，彻底杜绝 AI 编造假文献。
+- **多模态拖图写代码**：将手写公式或实验数据表截图直接拖进 AI 抽屉（或在编辑器按 `⌘V` 选择 AI 识别），直接生成可编译的 `equation` / `booktabs` 三线表补丁。
+
+### 二、隐私安心的 GitHub 专用空间（`hachimitex-workspace`）
+- **单一私有论文空间**：无设备码一键浏览器授权登录 GitHub，默认仅读写唯一的私有库 `hachimitex-workspace`（每篇论文占 1 个文件夹），**彻底不扫描、不读取用户的其他 GitHub 代码库**。
+- **像 Overleaf 一样跨设备同步（`⌘O`）**：Mac 与 Windows 登录后在「我的论文库」即可看到全部云端论文，编译成功后台自动推送；同时在「高级」里保留导入/绑定独立 Git 仓库入口（兼容已有独立库与导师/合作者共享）。
+
+### 三、全面追平并超越 Overleaf 的高频科研工具箱
+- **公式即时悬浮预览 + Excel 粘贴一键转三线表**：光标停留在 `$...$` / `$$...$$` / `equation` / `align` 上毫秒级离线渲染预览（零 Token、不用等编译）；复制 Excel / Numbers / 网页表格直接 `⌘V` 自动转成规范 `booktabs` 三线表。
+- **审稿大修神器：可视化历史 Diff + 红删蓝增 `latexdiff` PDF**：对照任意本地快照或 Git 提交，红绿高亮查看修改并支持按段还原；一键编译「红删蓝增」审稿对比 PDF（无系统 `latexdiff` CLI 时自动启用内置纯 Python 学术 Diff 引擎，免装 Perl）。
+- **真正的多文件长论文管理**：`⇧⌘F` 跨文件全局查找与安全替换；文件树右键切换主编译文件（`main.tex` / `appendix.tex` / `rebuttal.tex`）、重命名/移动、新建子目录、拖拽导入 `.cls`/`.sty`/图片、点击图片大图预览。
+- **丝滑自动编译 + 锁滚动位置 + 四种分屏 + 副屏独立 PDF**：顶部 ⚡ 开关支持停手 1.5 秒后台静默重编，重编后稳稳停在当前页绝不跳回第 1 页，报错保留上一版 PDF 不白屏；支持左右分屏、上 PDF 下源码、仅源码、仅 PDF 与一键弹出独立 PDF 窗口；编辑区与 PDF 中缝配备显式 `→` / `←` 双向 SyncTeX 跳转箭头。
+- **11 套顶会/期刊可视化模板广场**：内置 IEEE、NeurIPS/ICML、CVPR（多文件）、ACM SIGCONF、Elsevier SCI、中文硕博论文、中文核心期刊、Beamer 组会 PPT、学术简历 CV、审稿回复 Rebuttal、排错演示，全部开箱即编译。
+- **投稿前一键「论文体检」+ 非侵入批注 / TODO + Zotero 联动**：一键扫描断链 `\ref`/`\cite`、未引用图表与文献、残留 `TODO`/`???`、严重 `Overfull \hbox` 与低清位图；批注独立存在本机 SQLite，导出 arXiv 投稿 `.zip` 时零泄露；`⌘K` 集成四源在线检索与本机 Zotero（只读临时副本不锁死进程）一键同步。
+- **按需单段互译（`⌥+点击` / `⌥T`）**：AST 占位符完整保护公式与引用，译文弹窗内置离线 MathML 公式渲染。
+
+---
+
+## 常用快捷键速查（Windows 将 `⌘` 换为 `Ctrl`，`⌥` 换为 `Alt`）
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `⌘B` | 保存并编译 PDF（已绑定云端空间时自动后台同步） |
+| `⌘L` | 打开 / 收起右侧 AI 科研 Agent 抽屉 |
+| `⌘I` | 呼出 AI 行内改写浮条（先看红绿 Diff 再替换） |
+| `⌥+点击` / `⌥T` | 自动选中当前段落并 AST 保护互译（支持直接点 PDF 段落） |
+| `⌘J` / `双击 PDF` | 源码 ↔ PDF 精准 SyncTeX 双向跳转（也可点中缝 `→` / `←` 箭头） |
+| `⌘K` | 搜论文自动加 BibTeX / Zotero 一键同步 |
+| `⇧⌘F` / `⌘F` | 跨文件全局查找替换 / 页内查找替换 |
+| `⌘O` | 打开「我的论文库」（云端 + 本机统一视图） |
+| `⌘Z` / `⇧⌘Z` | 撤销 / 重做（含 AI 补丁、行内改写、表格粘贴、一键修复） |
+| `⌘V` | 粘贴 Excel 自动转三线表；粘贴截图弹窗选插图或 AI 识公式/表格 |
+| `⌘/` / `⌘,` | 帮助与 LaTeX 符号/语法/宏包速查手册 / 偏好设置 |
+
+---
 
 ## 从源码运行
 

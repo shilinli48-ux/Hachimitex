@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from .version import APP_VERSION
 
@@ -410,6 +410,15 @@ def _rebind_placeholders(original: str, template_translation: str) -> str:
     return out
 
 
+def estimate_tokens(text: str) -> int:
+    """Fast bilingual token estimator (CJK ~1.15 tok/char, ASCII ~0.28 tok/char)."""
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff" or "\u3000" <= ch <= "\u303f")
+    other = len(text) - cjk
+    return max(1, int(cjk * 1.15 + other * 0.28))
+
+
 class LLMClient:
     """Unified zero-dependency client for multiple LLM API providers."""
 
@@ -563,6 +572,402 @@ class LLMClient:
             ).strip()
 
         raise RuntimeError(f"Unsupported LLM provider: {provider}")
+
+    def _http_post_sse_lines(
+        self, url: str, payload: Dict[str, object], headers: Dict[str, str]
+    ) -> Iterator[str]:
+        """POST JSON and yield raw SSE `data:` payloads line-by-line without buffering."""
+        req_headers = {
+            "User-Agent": f"Hachimitex/{APP_VERSION} (Desktop LaTeX IDE)",
+            "Accept": "text/event-stream",
+        }
+        req_headers.update(headers)
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+        ctx = self._build_ssl_context()
+        try:
+            if "://127.0.0.1" in url or "://localhost" in url or "://[::1]" in url:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                cm = opener.open(req, timeout=max(90, self.config.timeout))
+            else:
+                cm = urllib.request.urlopen(req, timeout=max(90, self.config.timeout), context=ctx)
+            with cm as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    if line.startswith("data:"):
+                        chunk = line[5:].strip()
+                        if chunk == "[DONE]":
+                            break
+                        yield chunk
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")[:500]
+            raise RuntimeError(f"LLM API HTTP {e.code}: {body}") from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"无法连接 LLM API ({url}): {e.reason}") from e
+
+    def chat_messages_stream(
+        self,
+        system_prompt: str,
+        messages: List[Dict[str, str]],
+        images: Optional[List[Dict[str, str]]] = None,
+    ) -> Iterator[Tuple[str, object]]:
+        """Stream multi-turn (and optional multimodal image) chat across OpenAI, Gemini, and Claude.
+
+        Yields:
+          ("delta", str)
+          ("usage", {"prompt_tokens": int, "completion_tokens": int, "total_tokens": int, "estimated": bool, "mode": str})
+        """
+        provider = self.config.provider.lower()
+        protocol = self.config.effective_protocol()
+        clean_key = self._clean_api_key(self.config.api_key)
+        if protocol == "demo" or (provider != "ollama" and not clean_key):
+            raise RuntimeError("DEMO_MODE")
+
+        clean_msgs: List[Dict[str, str]] = []
+        for m in messages:
+            role = "assistant" if str(m.get("role", "")).lower() == "assistant" else "user"
+            content = str(m.get("content", ""))
+            if content:
+                clean_msgs.append({"role": role, "content": content})
+        if not clean_msgs:
+            clean_msgs = [{"role": "user", "content": "Hello"}]
+
+        norm_images: List[Tuple[str, str]] = []
+        for im in images or []:
+            raw_b64 = str(im.get("data_base64") or "").strip()
+            mime = str(im.get("mime_type") or "image/png").strip() or "image/png"
+            if raw_b64.startswith("data:"):
+                head, _, tail = raw_b64.partition(",")
+                m_mime = re.search(r"data:([^;]+);base64", head)
+                if m_mime:
+                    mime = m_mime.group(1)
+                raw_b64 = tail.strip()
+            if raw_b64:
+                norm_images.append((mime, raw_b64))
+
+        if norm_images and provider == "deepseek" and not self.config.base_url.strip():
+            raise RuntimeError("DeepSeek 官方文本接口暂不支持直接传图，请切换为 Google Gemini、OpenAI gpt-4o-mini、Claude 或硅基流动 Qwen2.5-VL 视觉模型")
+
+        prompt_est = estimate_tokens(system_prompt) + sum(estimate_tokens(m["content"]) for m in clean_msgs) + len(norm_images) * 280
+        prompt_tokens = 0
+        completion_tokens = 0
+        collected: List[str] = []
+        mode_tag = f"{provider}:{self.config.effective_model()}"
+
+        if protocol == "openai":
+            base = self.config.effective_base_url()
+            if not base:
+                raise RuntimeError("请填写自定义接口的 API Base URL")
+            url = f"{base}/chat/completions"
+            headers = {"Content-Type": "application/json"}
+            if clean_key:
+                headers["Authorization"] = f"Bearer {clean_key}"
+            if provider == "openrouter":
+                headers["HTTP-Referer"] = "https://hachimitex.pages.dev"
+                headers["X-Title"] = "Hachimitex"
+
+            api_msgs: List[Dict[str, object]] = [{"role": "system", "content": system_prompt}]
+            for idx, m in enumerate(clean_msgs):
+                if idx == len(clean_msgs) - 1 and m["role"] == "user" and norm_images:
+                    parts: List[Dict[str, object]] = [{"type": "text", "text": m["content"]}]
+                    for mime, b64 in norm_images:
+                        parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+                    api_msgs.append({"role": "user", "content": parts})
+                else:
+                    api_msgs.append({"role": m["role"], "content": m["content"]})
+
+            payload: Dict[str, object] = {
+                "model": self.config.effective_model(),
+                "temperature": self.config.temperature,
+                "messages": api_msgs,
+                "stream": True,
+            }
+            if provider in {"openai", "deepseek", "siliconflow", "openrouter"}:
+                payload["stream_options"] = {"include_usage": True}
+
+            def _iter_openai(pl: Dict[str, object]) -> Iterator[str]:
+                return self._http_post_sse_lines(url, pl, headers)
+
+            try:
+                line_iter = _iter_openai(payload)
+                in_think = False
+                for raw_data in line_iter:
+                    try:
+                        evt = json.loads(raw_data)
+                    except json.JSONDecodeError:
+                        continue
+                    u = evt.get("usage")
+                    if isinstance(u, dict):
+                        prompt_tokens = int(u.get("prompt_tokens") or prompt_tokens)
+                        completion_tokens = int(u.get("completion_tokens") or completion_tokens)
+                    choices = evt.get("choices")
+                    if isinstance(choices, list) and choices:
+                        delta = choices[0].get("delta") if isinstance(choices[0], dict) else {}
+                        piece = str((delta or {}).get("content") or "")
+                        if piece:
+                            # Strip <think> blocks cleanly if model emits reasoning tags inline (single- or multi-chunk)
+                            if "<think>" in piece:
+                                before, _, after = piece.partition("<think>")
+                                if "</think>" in after:
+                                    piece = before + after.split("</think>", 1)[1]
+                                else:
+                                    in_think = True
+                                    piece = before
+                            elif in_think:
+                                if "</think>" in piece:
+                                    in_think = False
+                                    piece = piece.split("</think>", 1)[1]
+                                else:
+                                    piece = ""
+                            if piece:
+                                collected.append(piece)
+                                yield ("delta", piece)
+            except RuntimeError as exc:
+                # Some custom / older OpenAI-compatible gateways reject stream_options -> retry cleanly without it
+                if "stream_options" in payload and "HTTP 400" in str(exc) and not collected:
+                    payload.pop("stream_options", None)
+                    for raw_data in _iter_openai(payload):
+                        try:
+                            evt = json.loads(raw_data)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = evt.get("choices")
+                        if isinstance(choices, list) and choices:
+                            delta = choices[0].get("delta") if isinstance(choices[0], dict) else {}
+                            piece = str((delta or {}).get("content") or "")
+                            if piece:
+                                collected.append(piece)
+                                yield ("delta", piece)
+                else:
+                    raise
+
+        elif protocol == "gemini":
+            model = self.config.effective_model()
+            base = self.config.effective_base_url()
+            url = f"{base}/models/{model}:streamGenerateContent?alt=sse"
+            headers = {"Content-Type": "application/json", "x-goog-api-key": clean_key}
+            contents: List[Dict[str, object]] = []
+            for idx, m in enumerate(clean_msgs):
+                g_role = "model" if m["role"] == "assistant" else "user"
+                parts = [{"text": m["content"]}]
+                if idx == len(clean_msgs) - 1 and m["role"] == "user" and norm_images:
+                    for mime, b64 in norm_images:
+                        parts.append({"inline_data": {"mime_type": mime, "data": b64}})  # type: ignore[dict-item]
+                contents.append({"role": g_role, "parts": parts})
+            payload = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": contents,
+                "generationConfig": {"temperature": self.config.temperature},
+            }
+            for raw_data in self._http_post_sse_lines(url, payload, headers):
+                try:
+                    evt = json.loads(raw_data)
+                except json.JSONDecodeError:
+                    continue
+                um = evt.get("usageMetadata")
+                if isinstance(um, dict):
+                    prompt_tokens = int(um.get("promptTokenCount") or prompt_tokens)
+                    completion_tokens = int(um.get("candidatesTokenCount") or completion_tokens)
+                cands = evt.get("candidates")
+                if isinstance(cands, list) and cands:
+                    cobj = cands[0].get("content") if isinstance(cands[0], dict) else {}
+                    for p in (cobj.get("parts") if isinstance(cobj, dict) else []) or []:
+                        if isinstance(p, dict) and p.get("text") and not p.get("thought"):
+                            piece = str(p["text"])
+                            collected.append(piece)
+                            yield ("delta", piece)
+
+        elif protocol == "claude":
+            url = f"{self.config.effective_base_url()}/messages"
+            headers = {
+                "Content-Type": "application/json",
+                "x-api-key": clean_key,
+                "anthropic-version": "2023-06-01",
+            }
+            c_msgs: List[Dict[str, object]] = []
+            for idx, m in enumerate(clean_msgs):
+                if idx == len(clean_msgs) - 1 and m["role"] == "user" and norm_images:
+                    blocks: List[Dict[str, object]] = []
+                    for mime, b64 in norm_images:
+                        blocks.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}})
+                    blocks.append({"type": "text", "text": m["content"]})
+                    c_msgs.append({"role": "user", "content": blocks})
+                else:
+                    c_msgs.append({"role": m["role"], "content": m["content"]})
+            payload = {
+                "model": self.config.effective_model(),
+                "max_tokens": 4096,
+                "temperature": self.config.temperature,
+                "system": system_prompt,
+                "messages": c_msgs,
+                "stream": True,
+            }
+            for raw_data in self._http_post_sse_lines(url, payload, headers):
+                try:
+                    evt = json.loads(raw_data)
+                except json.JSONDecodeError:
+                    continue
+                etype = evt.get("type")
+                if etype == "message_start":
+                    u = (evt.get("message") or {}).get("usage") if isinstance(evt.get("message"), dict) else None
+                    if isinstance(u, dict):
+                        prompt_tokens = int(u.get("input_tokens") or prompt_tokens)
+                elif etype == "content_block_delta":
+                    delta = evt.get("delta") if isinstance(evt.get("delta"), dict) else {}
+                    if delta.get("type") == "text_delta" and delta.get("text"):
+                        piece = str(delta["text"])
+                        collected.append(piece)
+                        yield ("delta", piece)
+                elif etype == "message_delta":
+                    u = evt.get("usage")
+                    if isinstance(u, dict):
+                        completion_tokens = int(u.get("output_tokens") or completion_tokens)
+        else:
+            raise RuntimeError(f"Unsupported LLM provider: {provider}")
+
+        full_text = "".join(collected)
+        estimated = not (prompt_tokens > 0 or completion_tokens > 0)
+        p_tok = prompt_tokens if prompt_tokens > 0 else prompt_est
+        c_tok = completion_tokens if completion_tokens > 0 else estimate_tokens(full_text)
+        yield (
+            "usage",
+            {
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": p_tok + c_tok,
+                "estimated": estimated,
+                "mode": mode_tag,
+            },
+        )
+
+    def vision_ocr(self, image_b64: str, mime_type: str = "image/png", mode: str = "auto") -> Dict[str, str]:
+        """Recognize a screenshot of a formula or table into clean LaTeX using the user's bound multimodal LLM."""
+        provider = self.config.provider.lower()
+        protocol = self.config.effective_protocol()
+        clean_key = self._clean_api_key(self.config.api_key)
+
+        if protocol == "demo" or (provider != "ollama" and not clean_key):
+            raise RuntimeError("请先在右上角「模型 API 绑定」中绑定支持视觉识别的模型（推荐 Google Gemini 2.5 Flash、OpenAI gpt-4o-mini、Claude 或 OpenRouter）")
+        if provider == "deepseek" and not self.config.base_url.strip():
+            raise RuntimeError("DeepSeek 官方文本接口暂不支持直接传图，请切换为 Google Gemini（免费额度高）、OpenAI gpt-4o-mini、Claude 或硅基流动 Qwen2.5-VL 视觉模型")
+
+        raw_b64 = (image_b64 or "").strip()
+        if raw_b64.startswith("data:"):
+            head, _, tail = raw_b64.partition(",")
+            m_mime = re.search(r"data:([^;]+);base64", head)
+            if m_mime:
+                mime_type = m_mime.group(1)
+            raw_b64 = tail.strip()
+        if not raw_b64:
+            raise RuntimeError("未检测到有效的截图图像数据")
+
+        task_prompt = {
+            "formula": (
+                "Transcribe the mathematical formula in this image into clean, publication-grade LaTeX.\n"
+                "Rules: output ONLY the LaTeX code (use \\begin{equation}...\\end{equation} or \\begin{align}...\\end{align} for multi-line equations, or $...$ for a short single expression). No markdown fences, no commentary."
+            ),
+            "table": (
+                "Transcribe the table in this image into a clean academic LaTeX three-line table using the `booktabs` package "
+                "(\\begin{table}[htbp] ... \\toprule ... \\midrule ... \\bottomrule ... \\end{table}).\n"
+                "Rules: preserve math symbols inside $...$, escape special characters, output ONLY the LaTeX code with no markdown fences or commentary."
+            ),
+            "auto": (
+                "Inspect this screenshot carefully.\n"
+                "- If it contains a table, transcribe it into a clean LaTeX `booktabs` three-line table (\\begin{table}[htbp]...\\end{table}).\n"
+                "- If it contains a mathematical formula/derivation, transcribe it into clean LaTeX (\\begin{equation}...\\end{equation} or \\begin{align}...\\end{align}).\n"
+                "- Otherwise transcribe the academic text/code into clean LaTeX.\n"
+                "Output ONLY the pure LaTeX code without markdown code fences or explanations."
+            ),
+        }.get(mode, "Transcribe the formula or table in this image into clean LaTeX code only, without markdown fences.")
+
+        if protocol == "gemini":
+            model = self.config.effective_model()
+            base = self.config.effective_base_url()
+            url = f"{base}/models/{model}:generateContent"
+            headers = {"Content-Type": "application/json", "x-goog-api-key": clean_key}
+            payload = {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {"text": task_prompt},
+                            {"inline_data": {"mime_type": mime_type, "data": raw_b64}},
+                        ],
+                    }
+                ],
+                "generationConfig": {"temperature": 0.1},
+            }
+            resp = self._http_post_json(url, payload, headers)
+            candidates = resp.get("candidates")
+            if not isinstance(candidates, list) or not candidates:
+                raise RuntimeError(f"Gemini 视觉识别未返回内容：{str(resp)[:200]}")
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            raw_out = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
+        elif protocol == "claude":
+            url = f"{self.config.effective_base_url()}/messages"
+            headers = {
+                "Content-Type": "application/json",
+                "x-api-key": clean_key,
+                "anthropic-version": "2023-06-01",
+            }
+            payload = {
+                "model": self.config.effective_model(),
+                "max_tokens": 4096,
+                "temperature": 0.1,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image", "source": {"type": "base64", "media_type": mime_type, "data": raw_b64}},
+                            {"type": "text", "text": task_prompt},
+                        ],
+                    }
+                ],
+            }
+            resp = self._http_post_json(url, payload, headers)
+            raw_out = "".join(
+                blk.get("text", "") for blk in resp.get("content", []) if isinstance(blk, dict) and blk.get("type") == "text"
+            ).strip()
+        elif protocol == "openai":
+            base = self.config.effective_base_url()
+            if not base:
+                raise RuntimeError("请填写自定义接口的 API Base URL")
+            url = f"{base}/chat/completions"
+            headers = {"Content-Type": "application/json"}
+            if clean_key:
+                headers["Authorization"] = f"Bearer {clean_key}"
+            if provider == "openrouter":
+                headers["HTTP-Referer"] = "https://hachimitex.pages.dev"
+                headers["X-Title"] = "Hachimitex"
+            payload = {
+                "model": self.config.effective_model(),
+                "temperature": 0.1,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": task_prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{raw_b64}"}},
+                        ],
+                    }
+                ],
+            }
+            resp = self._http_post_json(url, payload, headers)
+            choices = resp.get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise RuntimeError(f"视觉接口未返回有效结果：{str(resp)[:200]}")
+            raw_out = str((choices[0].get("message") or {}).get("content") or "").strip()
+        else:
+            raise RuntimeError(f"当前服务商 {provider} 暂不支持视觉识图")
+
+        cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw_out, flags=re.IGNORECASE).strip()
+        cleaned = re.sub(r"^```(?:latex|tex)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE).strip()
+        return {
+            "latex": cleaned,
+            "mode": f"{provider}:{self.config.effective_model()}",
+        }
 
     def _http_get_json(self, url: str, headers: Dict[str, str], timeout: int = 12) -> Dict[str, object]:
         req_headers = {"User-Agent": f"Hachimitex/{APP_VERSION} (Desktop LaTeX IDE)"}
