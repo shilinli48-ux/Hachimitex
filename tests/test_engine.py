@@ -1,0 +1,1547 @@
+"""Comprehensive End-to-End Test Suite for Hachimitex."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from engine.bibtex import (
+    _parse_arxiv_atom,
+    _parse_crossref_item,
+    _parse_dblp_json,
+    _parse_s2_item,
+    add_bibtex_entry_to_project,
+    detect_query_kind,
+    format_bibtex,
+    merge_and_rank_papers,
+    parse_bib_entries,
+    wire_bibliography_in_tex,
+)
+from engine.bilingual import (
+    TranslationCache,
+    extract_document_outline,
+    translate_latex_document,
+    translate_single_paragraph,
+)
+from engine.compiler import _build_pages_meta_from_pngs, _read_png_dimensions, compile_tex, detect_engines, render_pdf_pages
+from engine.exporter import export_submission_zip, strip_latex_comments
+from engine.github_sync import build_github_git_env, decode_oauth_state, sanitize_repo_name
+from engine.linter import lint_latex
+from engine.llm import LLMConfig
+from engine.packages import analyze_packages, inject_missing_packages
+from engine.parser import parse_latex
+from engine.server import AppContext, make_handler
+from engine.sync import WorkspaceStore
+from engine.synctex import forward_sync, inverse_sync
+from engine.templates import TEMPLATES
+from http.server import ThreadingHTTPServer
+
+PDFRENDER_BIN = ROOT / "desktop" / "bin" / "pdfrender"
+
+
+class TestHachimitexEngine(unittest.TestCase):
+    def test_01_parser_and_linter_diagnostics(self) -> None:
+        broken = TEMPLATES["autofix_demo"]["files"]["main.tex"]
+        res = lint_latex(broken)
+        codes = {d["code"] for d in res["diagnostics"]}
+        self.assertIn("FMT001", codes, "Should detect fullwidth Chinese comma inside math")
+        self.assertIn("SYN004", codes, "Should detect blank line inside equation env")
+        self.assertIn("FMT003", codes, "Should detect undefined \\ref{sec:not_exist}")
+        self.assertIn("PKG001", codes, "Should detect missing packages")
+
+        missing_pkgs = {m["package"] for m in res["packages"]["missing"]}
+        for expected in ("ctex", "amsmath", "amssymb", "booktabs", "xcolor"):
+            self.assertIn(expected, missing_pkgs)
+
+    def test_02_package_conflict_and_table_overflow(self) -> None:
+        tex = r"""\documentclass{article}
+\usepackage{cleveref}
+\usepackage{hyperref}
+\begin{document}
+\begin{tabular}{cc}
+A & B & C \\
+\end{tabular}
+\begin{itemize}
+\item unclosed
+\end{document}
+"""
+        res = lint_latex(tex)
+        codes = {d["code"] for d in res["diagnostics"]}
+        self.assertIn("PKG002", codes, "Should warn cleveref before hyperref")
+        self.assertIn("FMT002", codes, "Should detect 3 columns in 2-col tabular")
+        self.assertIn("SYN002", codes, "Should detect unclosed itemize env")
+
+    def test_03_auto_package_injection_and_compile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proj_dir = tmp_path / "proj"
+            proj_dir.mkdir()
+            build_dir = tmp_path / "build"
+
+            # Start from autofix_demo, fix only the 2 intentional syntax errors, leave ALL packages missing!
+            src = TEMPLATES["autofix_demo"]["files"]["main.tex"]
+            src = src.replace("， y =", ", y =")
+            src = src.replace("dt\n\n=", "dt\n=")
+
+            ast = parse_latex(src)
+            pkg_info = analyze_packages(ast)
+            self.assertGreaterEqual(len(pkg_info.missing), 5)
+
+            # Compile with auto_inject_packages=True (zero manual \usepackage!)
+            res = compile_tex(
+                src,
+                proj_dir,
+                build_dir,
+                main_filename="main.tex",
+                engine_pref="auto",
+                auto_inject_packages=True,
+                variant="autofix",
+                pdfrender_bin=PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+            )
+            self.assertTrue(res["has_pdf"], f"Expected PDF after auto-package injection, log: {res.get('raw_log')}")
+            self.assertIn("booktabs", res["injected_packages"])
+            self.assertIn("ctex", res["injected_packages"])
+            self.assertEqual(res["engine"], "xelatex")
+            if PDFRENDER_BIN.exists():
+                self.assertEqual(res["pages"]["renderer"], "macos-pdfkit")
+                self.assertGreaterEqual(res["pages"]["page_count"], 1)
+
+    def test_04_ieee_bilingual_incremental_and_dual_pdf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proj_dir = tmp_path / "ieee"
+            proj_dir.mkdir()
+            build_dir = tmp_path / "build"
+            for fname, content in TEMPLATES["ieee_conference"]["files"].items():
+                (proj_dir / fname).write_text(content, encoding="utf-8")
+
+            src = TEMPLATES["ieee_conference"]["files"]["main.tex"]
+            cache = TranslationCache(tmp_path / "cache.db")
+            cfg = LLMConfig(provider="demo")
+
+            # Pass 1: translate EN -> ZH
+            tr1 = translate_latex_document(src, cfg, cache)
+            self.assertEqual(tr1["src_lang"], "en")
+            self.assertEqual(tr1["tgt_lang"], "zh")
+            self.assertEqual(tr1["stats"]["cache_hits"], 0)
+            self.assertGreater(tr1["stats"]["placeholders_protected"], 5)
+
+            t_tex = tr1["translated_tex"]
+            # Verify protected math, citations, and references survived intact!
+            self.assertIn("$E = mc^2$", t_tex)
+            self.assertIn(r"\cite{knuth1984texbook}", t_tex)
+            self.assertIn(r"\ref{tab:comparison}", t_tex)
+            self.assertIn(r"\eqref{eq:latency}", t_tex)
+            self.assertNotIn("[[P0]]", t_tex)
+            self.assertIn("ctex", t_tex)
+
+            # Pass 2: identical source -> 100% cache hit!
+            tr2 = translate_latex_document(src, cfg, cache)
+            self.assertEqual(tr2["stats"]["api_translated"], 0)
+            self.assertEqual(tr2["stats"]["cache_hits"], tr2["stats"]["total_segments"])
+
+            # Pass 3: edit 1 heading -> ONLY 1 segment re-translated!
+            edited = src.replace(r"\section{Conclusion}", r"\section{Final Conclusion}")
+            tr3 = translate_latex_document(edited, cfg, cache)
+            self.assertEqual(tr3["stats"]["api_translated"], 1)
+
+            # Compile BOTH real IEEEtran English PDF and Chinese translated IEEEtran PDF!
+            src_build = compile_tex(
+                src, proj_dir, build_dir, "main.tex", "auto", True, "ieee_en",
+                pdfrender_bin=PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+            )
+            tgt_build = compile_tex(
+                t_tex, proj_dir, build_dir, "main.tex", tr1["target_engine"], True, "ieee_zh",
+                pdfrender_bin=PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+            )
+            self.assertTrue(src_build["success"], f"IEEE EN failed: {src_build['diagnostics']}")
+            self.assertTrue(src_build["bib_ran"], "BibTeX should have run automatically for refs.bib")
+            self.assertTrue(tgt_build["success"], f"IEEE ZH failed: {tgt_build['diagnostics']}")
+            self.assertTrue(tgt_build["bib_ran"])
+            if PDFRENDER_BIN.exists():
+                self.assertGreaterEqual(src_build["pages"]["page_count"], 1)
+                self.assertGreaterEqual(tgt_build["pages"]["page_count"], 1)
+
+    def test_05_zh_thesis_to_en_bilingual_pdf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proj_dir = tmp_path / "thesis"
+            proj_dir.mkdir()
+            build_dir = tmp_path / "build"
+            src = TEMPLATES["zh_thesis"]["files"]["main.tex"]
+            (proj_dir / "main.tex").write_text(src, encoding="utf-8")
+
+            cache = TranslationCache(tmp_path / "cache.db")
+            tr = translate_latex_document(src, LLMConfig(provider="demo"), cache)
+            self.assertEqual(tr["src_lang"], "zh")
+            self.assertEqual(tr["tgt_lang"], "en")
+            self.assertIn(r"\ctexset{", tr["translated_tex"])
+            self.assertIn(r"\eqref{eq:cost}", tr["translated_tex"])
+
+            src_build = compile_tex(src, proj_dir, build_dir, "main.tex", "auto", True, "zh_src", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            tgt_build = compile_tex(tr["translated_tex"], proj_dir, build_dir, "main.tex", tr["target_engine"], True, "zh_tgt", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            self.assertTrue(src_build["success"], f"ZH thesis failed: {src_build['diagnostics']}")
+            self.assertTrue(tgt_build["success"], f"EN translated thesis failed: {tgt_build['diagnostics']}")
+
+    def test_06_cloud_sync_and_snapshot_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            store = WorkspaceStore(tmp_path / "data")
+            pdir = store.projects_dir / "p1"
+            pdir.mkdir()
+            (pdir / "main.tex").write_text("v1 content", encoding="utf-8")
+            store.register_project("p1", "Test Paper", pdir)
+
+            store.update_settings({"account": {"logged_in": True, "email": "alice@lab.edu", "sync_mode": "vault"}})
+            push_res = store.sync_project("p1", "push")
+            self.assertTrue(push_res["ok"])
+            self.assertEqual(push_res["file_count"], 1)
+
+            # Mutate local file, then pull back from vault!
+            (pdir / "main.tex").write_text("v2 corrupted", encoding="utf-8")
+            pull_res = store.sync_project("p1", "pull")
+            self.assertTrue(pull_res["ok"])
+            self.assertEqual((pdir / "main.tex").read_text(encoding="utf-8"), "v1 content")
+
+            # Verify both push snapshot and pre-pull safety backup exist, and rollback works cleanly!
+            snaps = store.list_snapshots("p1")
+            self.assertGreaterEqual(len(snaps), 2)
+            push_snap = next(s for s in snaps if "推送" in s["message"])
+            (pdir / "main.tex").write_text("v3 edit", encoding="utf-8")
+            store.restore_snapshot("p1", push_snap["id"])
+            self.assertEqual((pdir / "main.tex").read_text(encoding="utf-8"), "v1 content")
+
+    def test_07_http_api_smoke(self) -> None:
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                raw_resp = sock._out.getvalue()
+                head, _, payload = raw_resp.partition(b"\r\n\r\n")
+                status_line = head.splitlines()[0].decode("utf-8")
+                status_code = int(status_line.split()[1])
+                return status_code, payload
+
+            code, data = invoke("GET", "/")
+            self.assertEqual(code, 200)
+            self.assertIn(b"Hachimitex", data)
+
+            code, data = invoke("GET", "/api/status")
+            self.assertEqual(code, 200)
+            self.assertTrue(json.loads(data.decode())["ok"])
+
+            code, data = invoke("GET", "/api/projects")
+            self.assertEqual(code, 200)
+            self.assertGreaterEqual(len(json.loads(data.decode())["projects"]), 3)
+
+            ieee_src = TEMPLATES["ieee_conference"]["files"]["main.tex"]
+            code, data = invoke(
+                "POST",
+                "/api/compile",
+                {
+                    "project_id": "ieee_conference",
+                    "main_file": "main.tex",
+                    "source": ieee_src,
+                    "bilingual": True,
+                    "auto_packages": True,
+                },
+            )
+            self.assertEqual(code, 200)
+            comp = json.loads(data.decode())
+            self.assertTrue(comp["source_build"]["success"])
+            self.assertTrue(comp["target_build"]["success"])
+            src_bid = comp["source_build"]["build_id"]
+            tgt_bid = comp["target_build"]["build_id"]
+
+            code, pdf_bytes = invoke("GET", f"/api/build/{src_bid}/pdf")
+            self.assertEqual(code, 200)
+            self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+
+            code, png_bytes = invoke("GET", f"/api/build/{tgt_bid}/page/1.png")
+            self.assertEqual(code, 200)
+            self.assertTrue(png_bytes.startswith(b"\x89PNG"))
+
+    def test_08_non_utf8_tex_stdout_resilience(self) -> None:
+        """Ensure Latin-1 bytes (e.g. 0xf6 'ö') in TeX stdout/logs never crash compilation."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proj_dir = tmp_path / "latin1_proj"
+            proj_dir.mkdir()
+            # Create a local .sty file containing raw Latin-1 0xf6 ('ö') in \PackageInfo
+            (proj_dir / "latin1demo.sty").write_bytes(
+                b"\\ProvidesPackage{latin1demo}[2026/01/01 Author Schr\xf6der]\n"
+                b"\\typeout{Loaded package by Schr\xf6der (byte 0xf6)}\n"
+            )
+            src = (
+                "\\documentclass{article}\n"
+                "\\usepackage{latin1demo}\n"
+                "\\begin{document}\nHello Latin-1 log test.\n\\end{document}\n"
+            )
+            res = compile_tex(
+                src, proj_dir, tmp_path / "build", "main.tex", "pdflatex", False, "l1",
+                pdfrender_bin=PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+            )
+            self.assertTrue(res["success"], f"Should handle 0xf6 byte in stdout: {res}")
+
+    def test_09_synctex_bidirectional_bilingual_and_multifile(self) -> None:
+        """Verify TeX <-> PDF SyncTeX jumps across auto-injected packages, bilingual PDFs, and \\input subfiles."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proj_dir = tmp_path / "ieee_sync"
+            proj_dir.mkdir()
+            build_root = tmp_path / "builds"
+            for fname, content in TEMPLATES["ieee_conference"]["files"].items():
+                (proj_dir / fname).write_text(content, encoding="utf-8")
+
+            src = TEMPLATES["ieee_conference"]["files"]["main.tex"]
+            src_lines = src.splitlines()
+            target_line = next(i for i, ln in enumerate(src_lines, 1) if "Writing papers in LaTeX" in ln)
+
+            cache = TranslationCache(tmp_path / "cache.db")
+            tr = translate_latex_document(src, LLMConfig(provider="demo"), cache)
+            lmap = tr["line_map"]
+
+            src_build = compile_tex(
+                src, proj_dir, build_root, "main.tex", "auto", True, "src",
+                pdfrender_bin=PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+            )
+            tgt_build = compile_tex(
+                tr["translated_tex"], proj_dir, build_root, "main.tex", tr["target_engine"], True, "tgt",
+                pdfrender_bin=PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+                upstream_line_map=(lmap["orig_to_target"], lmap["target_to_orig"]),
+            )
+            self.assertTrue(src_build["has_synctex"])
+            self.assertTrue(tgt_build["has_synctex"])
+
+            # 1. Forward sync on BOTH original and translated PDFs
+            src_bdir = build_root / src_build["build_id"]
+            tgt_bdir = build_root / tgt_build["build_id"]
+            fwd_src = forward_sync(src_bdir, "main.tex", target_line, 1)
+            fwd_tgt = forward_sync(tgt_bdir, "main.tex", target_line, 1)
+            self.assertTrue(fwd_src["ok"], f"Forward sync (src) failed: {fwd_src}")
+            self.assertTrue(fwd_tgt["ok"], f"Forward sync (tgt) failed: {fwd_tgt}")
+            self.assertGreater(len(fwd_src["boxes"]), 0)
+            self.assertGreater(len(fwd_tgt["boxes"]), 0)
+
+            # 2. Inverse sync from the forward-synced box center on ORIGINAL PDF -> back to target_line
+            b0 = fwd_src["boxes"][0]
+            inv_src = inverse_sync(src_bdir, fwd_src["page"], b0["h"] + b0["W"] * 0.25, b0["v"] - b0["H"] * 0.4)
+            self.assertTrue(inv_src["ok"], f"Inverse sync (src) failed: {inv_src}")
+            self.assertEqual(inv_src["file"], "main.tex")
+            self.assertLessEqual(abs(inv_src["line"] - target_line), 2, f"Expected near line {target_line}, got {inv_src}")
+
+            # 3. Inverse sync from TRANSLATED PDF -> maps back to original English source line!
+            bt0 = fwd_tgt["boxes"][0]
+            inv_tgt = inverse_sync(tgt_bdir, fwd_tgt["page"], bt0["h"] + bt0["W"] * 0.25, bt0["v"] - bt0["H"] * 0.4)
+            self.assertTrue(inv_tgt["ok"], f"Inverse sync (tgt) failed: {inv_tgt}")
+            self.assertEqual(inv_tgt["file"], "main.tex")
+            self.assertLessEqual(abs(inv_tgt["line"] - target_line), 3, f"Expected near line {target_line}, got {inv_tgt}")
+
+            # 4. Auto-injected package line offset compensation
+            no_pkg_proj = tmp_path / "autopkg_sync"
+            no_pkg_proj.mkdir()
+            no_pkg_src = (
+                "\\documentclass{article}\n"
+                "\\begin{document}\n"
+                "\\section{Demo}\n"
+                "\\begin{tabular}{cc}\n"
+                "\\toprule\n"
+                "Alpha & Beta \\\\\n"
+                "\\bottomrule\n"
+                "\\end{tabular}\n"
+                "\n"
+                "Unique final line ten.\n"
+                "\\end{document}\n"
+            )
+            (no_pkg_proj / "main.tex").write_text(no_pkg_src, encoding="utf-8")
+            ap_build = compile_tex(
+                no_pkg_src, no_pkg_proj, build_root, "main.tex", "auto", True, "ap",
+                pdfrender_bin=PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+            )
+            self.assertIn("booktabs", ap_build["injected_packages"])
+            ap_dir = build_root / ap_build["build_id"]
+            fwd_ap = forward_sync(ap_dir, "main.tex", 10, 1)
+            self.assertTrue(fwd_ap["ok"], f"Forward sync with auto-pkg failed: {fwd_ap}")
+            self.assertGreater(fwd_ap["mapped_line"], 10, "Compiled line should reflect injected preamble lines")
+            bap = fwd_ap["boxes"][0]
+            inv_ap = inverse_sync(ap_dir, fwd_ap["page"], bap["h"] + bap["W"] * 0.2, bap["v"] - bap["H"] * 0.4)
+            self.assertTrue(inv_ap["ok"])
+            self.assertEqual(inv_ap["line"], 10, f"Auto-pkg line offset should map back to exact line 10, got {inv_ap}")
+
+            # 5. Multi-file project with symlinked \\input{sections/intro}
+            mf_proj = tmp_path / "multifile_sync"
+            (mf_proj / "sections").mkdir(parents=True)
+            (mf_proj / "sections" / "intro.tex").write_text(
+                "\\section{Subfile Section}\nSubfile body line two.\n", encoding="utf-8"
+            )
+            mf_main = "\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\n\\end{document}\n"
+            (mf_proj / "main.tex").write_text(mf_main, encoding="utf-8")
+            mf_build = compile_tex(
+                mf_main, mf_proj, build_root, "main.tex", "pdflatex", False, "mf",
+                pdfrender_bin=PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+            )
+            mf_dir = build_root / mf_build["build_id"]
+            fwd_mf = forward_sync(mf_dir, "sections/intro.tex", 2, 1)
+            self.assertTrue(fwd_mf["ok"], f"Forward sync subfile failed: {fwd_mf}")
+            bmf = fwd_mf["boxes"][0]
+            inv_mf = inverse_sync(mf_dir, fwd_mf["page"], bmf["h"] + bmf["W"] * 0.2, bmf["v"] - bmf["H"] * 0.4)
+            self.assertTrue(inv_mf["ok"], f"Inverse sync subfile failed: {inv_mf}")
+            self.assertEqual(inv_mf["file"], "sections/intro.tex")
+            self.assertEqual(inv_mf["line"], 2)
+
+    def test_10_http_synctex_endpoints(self) -> None:
+        """Smoke test /api/synctex/forward and /api/synctex/inverse HTTP endpoints."""
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                raw_resp = sock._out.getvalue()
+                head, _, payload = raw_resp.partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode("utf-8").split()[1])
+                return status_code, json.loads(payload.decode("utf-8"))
+
+            ieee_src = TEMPLATES["ieee_conference"]["files"]["main.tex"]
+            target_line = next(
+                i for i, ln in enumerate(ieee_src.splitlines(), 1) if "Writing papers in LaTeX" in ln
+            )
+            code, comp = invoke(
+                "POST",
+                "/api/compile",
+                {
+                    "project_id": "ieee_conference",
+                    "main_file": "main.tex",
+                    "source": ieee_src,
+                    "bilingual": True,
+                    "auto_packages": True,
+                },
+            )
+            self.assertEqual(code, 200)
+            src_bid = comp["source_build"]["build_id"]
+            tgt_bid = comp["target_build"]["build_id"]
+
+            code, fwd = invoke(
+                "POST",
+                "/api/synctex/forward",
+                {"src_build_id": src_bid, "tgt_build_id": tgt_bid, "file": "main.tex", "line": target_line, "col": 1},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(fwd["ok"])
+            self.assertTrue(fwd["source"]["ok"])
+            self.assertTrue(fwd["target"]["ok"])
+
+            b0 = fwd["source"]["boxes"][0]
+            code, inv = invoke(
+                "POST",
+                "/api/synctex/inverse",
+                {"build_id": src_bid, "page": fwd["source"]["page"], "x": b0["h"] + 15.0, "y": b0["v"] - 3.0},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(inv["ok"])
+            self.assertEqual(inv["file"], "main.tex")
+            self.assertLessEqual(abs(inv["line"] - target_line), 2)
+
+    def test_11_bibtex_parsing_merging_and_formatting(self) -> None:
+        """Verify DOI/arXiv detection, 4-source parsing, deduplication merging, and LaTeX-safe BibTeX."""
+        self.assertEqual(detect_query_kind("https://doi.org/10.1145/3292500.3330701"), ("doi", "10.1145/3292500.3330701"))
+        self.assertEqual(detect_query_kind("10.1109/CVPR.2016.90"), ("doi", "10.1109/CVPR.2016.90"))
+        self.assertEqual(detect_query_kind("https://arxiv.org/abs/1706.03762v7"), ("arxiv", "1706.03762"))
+        self.assertEqual(detect_query_kind("arXiv:2303.08774"), ("arxiv", "2303.08774"))
+        self.assertEqual(detect_query_kind("10.48550/arXiv.1706.03762"), ("arxiv", "1706.03762"))
+        self.assertEqual(detect_query_kind("Attention Is All You Need"), ("text", "Attention Is All You Need"))
+
+        # Parse arXiv Atom XML
+        arxiv_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+          <entry>
+            <id>http://arxiv.org/abs/1706.03762v7</id>
+            <published>2017-06-12T17:57:34Z</published>
+            <title>Attention Is All You Need</title>
+            <summary>The dominant sequence transduction models...</summary>
+            <author><name>Ashish Vaswani</name></author>
+            <author><name>Noam Shazeer</name></author>
+            <arxiv:primary_category term="cs.CL"/>
+          </entry>
+        </feed>"""
+        ax_recs = _parse_arxiv_atom(arxiv_xml)
+        self.assertEqual(len(ax_recs), 1)
+        self.assertEqual(ax_recs[0].arxiv_id, "1706.03762")
+
+        # Parse DBLP JSON (same paper published at NeurIPS!)
+        dblp_json = {
+            "result": {
+                "hits": {
+                    "hit": [
+                        {
+                            "info": {
+                                "title": "Attention is All you Need.",
+                                "authors": {"author": [{"text": "Ashish Vaswani"}, {"text": "Noam Shazeer"}]},
+                                "venue": "NIPS",
+                                "year": "2017",
+                                "type": "Conference and Workshop Papers",
+                                "pages": "5998-6008",
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+        dblp_recs = _parse_dblp_json(dblp_json)
+        self.assertEqual(len(dblp_recs), 1)
+        self.assertEqual(dblp_recs[0].entry_type, "inproceedings")
+
+        # Parse Semantic Scholar JSON (same paper with citationCount & DOI)
+        s2_rec = _parse_s2_item(
+            {
+                "title": "Attention Is All You Need",
+                "authors": [{"name": "Ashish Vaswani"}, {"name": "Noam Shazeer"}],
+                "year": 2017,
+                "venue": "NeurIPS",
+                "citationCount": 120000,
+                "externalIds": {"ArXiv": "1706.03762", "DOI": "10.5555/3295222.3295349"},
+            }
+        )
+        self.assertIsNotNone(s2_rec)
+
+        # Parse Crossref item with special characters (&, %, acronym)
+        cr_rec = _parse_crossref_item(
+            {
+                "title": ["Deep R&D for 100% LLM Accuracy with LaTeX"],
+                "author": [{"family": "Müller", "given": "Hans"}],
+                "published-print": {"date-parts": [[2025]]},
+                "container-title": ["IEEE Transactions on AI & ML"],
+                "type": "journal-article",
+                "DOI": "10.1109/TAI.2025.0001",
+                "page": "10-22",
+            }
+        )
+        self.assertIsNotNone(cr_rec)
+        key_cr, bib_cr = format_bibtex(cr_rec)
+        self.assertEqual(key_cr, "muller2025deep")
+        self.assertIn(r"R\&D", bib_cr)
+        self.assertIn(r"100\%", bib_cr)
+        self.assertIn("{LLM}", bib_cr)
+        self.assertIn("{LaTeX}", bib_cr)
+        self.assertIn(r"AI \& ML", bib_cr)
+
+        # Merge across arXiv + DBLP + S2 -> single deduplicated record keeping best venue, arXiv, DOI, and citations!
+        merged = merge_and_rank_papers(
+            ax_recs + dblp_recs + [s2_rec],
+            query="Attention Is All You Need",
+            existing_keys={"vaswani2017attention"},
+        )
+        self.assertEqual(len(merged), 1)
+        m0 = merged[0]
+        self.assertEqual(m0.cite_key, "vaswani2017attention_b")
+        self.assertEqual(m0.entry_type, "inproceedings")
+        self.assertEqual(m0.venue, "NIPS")
+        self.assertEqual(m0.arxiv_id, "1706.03762")
+        self.assertEqual(m0.citation_count, 120000)
+        self.assertIn("arXiv", m0.sources)
+        self.assertIn("DBLP", m0.sources)
+        self.assertIn("Semantic Scholar", m0.sources)
+        self.assertIn("@inproceedings{vaswani2017attention_b,", m0.bibtex)
+
+    def test_12_bibtex_project_add_dedup_wire_and_compile(self) -> None:
+        """Verify adding BibTeX to project .bib, dedup, auto-wiring \\bibliography, HTTP API, and real BibTeX compile."""
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                raw_resp = sock._out.getvalue()
+                head, _, payload = raw_resp.partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode("utf-8").split()[1])
+                return status_code, json.loads(payload.decode("utf-8"))
+
+            # 1. Inspect existing bib entries in ieee_conference
+            code, bib_info = invoke("GET", "/api/projects/ieee_conference/bib")
+            self.assertEqual(code, 200)
+            self.assertIn("knuth1984texbook", bib_info["keys"])
+            self.assertTrue(bib_info["has_bibliography_cmd"])
+
+            # 2. Add a brand new entry via HTTP API
+            sample_bib = (
+                "@inproceedings{vaswani2017attention,\n"
+                "  title     = {Attention Is All You Need},\n"
+                "  author    = {Vaswani, Ashish and Shazeer, Noam},\n"
+                "  booktitle = {NeurIPS},\n"
+                "  year      = {2017},\n"
+                "  doi       = {10.5555/3295222.3295349}\n"
+                "}"
+            )
+            code, add_res = invoke(
+                "POST",
+                "/api/projects/ieee_conference/bib/add",
+                {
+                    "bibtex": sample_bib,
+                    "bib_file": "refs.bib",
+                    "title": "Attention Is All You Need",
+                    "doi": "10.5555/3295222.3295349",
+                    "wire_bibliography": True,
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(add_res["added"])
+            self.assertFalse(add_res["already_exists"])
+            self.assertEqual(add_res["cite_key"], "vaswani2017attention")
+            self.assertIn("vaswani2017attention", add_res["bib_info"]["keys"])
+
+            # 3. Adding same paper again (same DOI) should deduplicate cleanly!
+            code, dup_res = invoke(
+                "POST",
+                "/api/projects/ieee_conference/bib/add",
+                {
+                    "bibtex": sample_bib,
+                    "bib_file": "refs.bib",
+                    "title": "Attention Is All You Need",
+                    "doi": "10.5555/3295222.3295349",
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertFalse(dup_res["added"])
+            self.assertTrue(dup_res["already_exists"])
+            self.assertEqual(dup_res["cite_key"], "vaswani2017attention")
+
+            # 4. Adding to zh_thesis (which has no \bibliography yet) should auto-wire refs.bib!
+            zh_src = TEMPLATES["zh_thesis"]["files"]["main.tex"]
+            code, wire_res = invoke(
+                "POST",
+                "/api/projects/zh_thesis/bib/add",
+                {
+                    "bibtex": sample_bib,
+                    "title": "Attention Is All You Need",
+                    "doi": "10.5555/3295222.3295349",
+                    "wire_bibliography": True,
+                    "main_source": zh_src,
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(wire_res["added"])
+            self.assertTrue(wire_res["bibliography_wired"])
+            self.assertIn(r"\bibliography{refs}", wire_res["updated_main_source"])
+
+            # 5. Compile ieee_conference actually citing the newly added entry!
+            ieee_proj = ctx.store.get_project("ieee_conference")
+            ieee_src = (Path(ieee_proj["path"]) / "main.tex").read_text(encoding="utf-8")
+            cited_src = ieee_src.replace(
+                r"\cite{knuth1984texbook}",
+                r"\cite{knuth1984texbook, vaswani2017attention}",
+            )
+            comp = compile_tex(
+                cited_src,
+                Path(ieee_proj["path"]),
+                ctx.build_root,
+                "main.tex",
+                "auto",
+                True,
+                "bibtest",
+                pdfrender_bin=PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+            )
+            self.assertTrue(comp["success"], f"Compile with newly added BibTeX failed: {comp['diagnostics']}")
+            self.assertTrue(comp["bib_ran"])
+            # Ensure no undefined citation warning for vaswani2017attention
+            for d in comp["diagnostics"]:
+                self.assertNotIn("vaswani2017attention", d["raw_message"])
+
+    def test_13_paragraph_translation_and_outline(self) -> None:
+        """Verify heading-only hierarchical outline (section/subsection/paragraph cmd) and on-demand paragraph translation."""
+        import io
+
+        ieee_src = TEMPLATES["ieee_conference"]["files"]["main.tex"]
+        outline = extract_document_outline(ieee_src)
+        kinds = [it["kind"] for it in outline]
+        self.assertIn("title", kinds)
+        self.assertIn("abstract", kinds)
+        self.assertIn("heading", kinds)
+        self.assertNotIn("paragraph", kinds, "Plain body prose paragraphs should not clutter the sidebar outline")
+
+        # Verify nested \subsection / \subsubsection / \paragraph{} hierarchy
+        nested_tex = (
+            "\\documentclass{article}\n\\begin{document}\n"
+            "\\section{Method}\nBody prose that should stay hidden.\n"
+            "\\subsection{Model Design}\nMore prose.\n"
+            "\\subsubsection{Attention Layer}\n\\paragraph{Key Detail} Fine detail.\n"
+            "\\end{document}\n"
+        )
+        nested_out = extract_document_outline(nested_tex)
+        self.assertEqual([n["label"] for n in nested_out], ["Method", "Model Design", "Attention Layer", "Key Detail"])
+        self.assertEqual(nested_out[1]["parent_id"], nested_out[0]["id"])
+        self.assertEqual(nested_out[2]["parent_id"], nested_out[1]["id"])
+        self.assertEqual(nested_out[3]["parent_id"], nested_out[2]["id"])
+
+        intro_para_start = ieee_src.index("Writing papers in LaTeX")
+        intro_para_line = ieee_src[:intro_para_start].count("\n") + 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                raw_resp = sock._out.getvalue()
+                head, _, payload = raw_resp.partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode("utf-8").split()[1])
+                return status_code, json.loads(payload.decode("utf-8"))
+
+            # 1. /api/analyze returns the heading-only hierarchical outline
+            code, analysis = invoke("POST", "/api/analyze", {"source": ieee_src, "project_id": "ieee_conference"})
+            self.assertEqual(code, 200)
+            self.assertGreaterEqual(len(analysis["outline"]), 4)
+            self.assertTrue(all(it["kind"] != "paragraph" for it in analysis["outline"]))
+
+            # 2. Click inside the middle of the Introduction paragraph (offset-based auto-select & translate!)
+            mid_offset = intro_para_start + 40
+            code, tr1 = invoke("POST", "/api/translate/paragraph", {"source": ieee_src, "offset": mid_offset})
+            self.assertEqual(code, 200)
+            self.assertTrue(tr1["ok"])
+            self.assertEqual(tr1["start"], intro_para_start)
+            self.assertEqual(tr1["src_lang"], "en")
+            self.assertEqual(tr1["tgt_lang"], "zh")
+            self.assertFalse(tr1["cached"])
+            self.assertIn(r"\cite{knuth1984texbook}", tr1["translated"])
+            self.assertIn(r"\ref{tab:comparison}", tr1["translated"])
+
+            # 3. Same paragraph via line number (as from PDF Option+Click SyncTeX) -> instant SQLite cache hit!
+            code, tr2 = invoke("POST", "/api/translate/paragraph", {"source": ieee_src, "line": intro_para_line})
+            self.assertEqual(code, 200)
+            self.assertTrue(tr2["ok"])
+            self.assertTrue(tr2["cached"])
+            self.assertEqual(tr2["translated"], tr1["translated"])
+
+            # 4. Mixed-language draft: a Chinese paragraph inserted into an English paper auto-translates ZH -> EN!
+            mixed = ieee_src.replace(
+                r"\section{Conclusion}",
+                "在科研论文撰写过程中，我们使用 Hachimitex 保护公式 $x^2$。\n\n\\section{Conclusion}",
+            )
+            zh_off = mixed.index("在科研论文撰写过程中") + 4
+            code, tr_zh = invoke("POST", "/api/translate/paragraph", {"source": mixed, "offset": zh_off})
+            self.assertEqual(code, 200)
+            self.assertTrue(tr_zh["ok"])
+            self.assertEqual(tr_zh["src_lang"], "zh")
+            self.assertEqual(tr_zh["tgt_lang"], "en")
+            self.assertIn("$x^2$", tr_zh["translated"])
+
+    def test_14_byok_profiles_test_endpoint_and_git_sync(self) -> None:
+        """Verify per-provider BYOK profiles, /api/llm/test, asset folder sync, and real Git push/pull."""
+        import io
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                raw_resp = sock._out.getvalue()
+                head, _, payload = raw_resp.partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode("utf-8").split()[1])
+                return status_code, json.loads(payload.decode("utf-8"))
+
+            # 1. Per-provider BYOK profile isolation & key masking over HTTP GET
+            code, s1 = invoke(
+                "PUT",
+                "/api/settings",
+                {"llm": {"provider": "deepseek", "model": "deepseek-reasoner", "api_key": "sk-deepseek-secret-9999"}},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(s1["llm"]["api_key"], "", "Never leak plaintext API key over HTTP")
+            self.assertTrue(s1["llm"]["has_key"])
+            self.assertIn("9999", s1["llm"]["key_preview"])
+
+            # Switch to Gemini and save a separate key -> DeepSeek profile must remain intact!
+            code, s2 = invoke(
+                "PUT",
+                "/api/settings",
+                {"llm": {"provider": "gemini", "model": "gemini-2.5-pro", "api_key": "AIza-gemini-secret-8888"}},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(s2["llm"]["profiles"]["deepseek"]["has_key"])
+            self.assertEqual(s2["llm"]["profiles"]["deepseek"]["model"], "deepseek-reasoner")
+            self.assertEqual(ctx.store.resolve_llm_secret("deepseek")["api_key"], "sk-deepseek-secret-9999")
+            self.assertEqual(ctx.store.resolve_llm_secret("gemini")["api_key"], "AIza-gemini-secret-8888")
+
+            # 2. /api/llm/test works for demo mode and catches missing keys cleanly
+            code, t_demo = invoke("POST", "/api/llm/test", {"provider": "demo"})
+            self.assertEqual(code, 200)
+            self.assertTrue(t_demo["ok"])
+            code, t_nokey = invoke("POST", "/api/llm/test", {"provider": "openai", "api_key": ""})
+            self.assertEqual(code, 200)
+            self.assertFalse(t_nokey["ok"])
+
+            # 3. Zero-account folder sync including PNG figure asset + pre-pull safety backup
+            proj = ctx.store.get_project("ieee_conference")
+            proj_dir = Path(str(proj["path"]))
+            (proj_dir / "fig1.png").write_bytes(b"\x89PNG\r\n\x1a\nFAKEFIGDATA")
+            vault_dir = tmp_path / "my_icloud_vault"
+            code, push_r = invoke(
+                "POST",
+                "/api/projects/ieee_conference/sync",
+                {"direction": "push", "vault_path": str(vault_dir)},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(push_r["ok"])
+            self.assertTrue((vault_dir / "ieee_conference" / "fig1.png").exists())
+
+            (proj_dir / "fig1.png").unlink()
+            code, pull_r = invoke(
+                "POST",
+                "/api/projects/ieee_conference/sync",
+                {"direction": "pull", "vault_path": str(vault_dir)},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue((proj_dir / "fig1.png").exists())
+
+            # 4. Real native Git sync (init, bind bare remote, commit & push, remote edit, pull!)
+            bare_remote = tmp_path / "remote_paper.git"
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(bare_remote)], check=True, capture_output=True)
+
+            code, g_init = invoke(
+                "POST",
+                "/api/projects/ieee_conference/git/init",
+                {"remote_url": str(bare_remote), "branch": "main"},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(g_init["status"]["is_repo"])
+            self.assertTrue((proj_dir / ".gitignore").exists())
+
+            code, g_push = invoke(
+                "POST",
+                "/api/projects/ieee_conference/git/push",
+                {"message": "Initial paper commit"},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(g_push["committed"])
+            self.assertTrue(g_push["pushed"])
+
+            # Simulate collaborator / other Mac pushing a new commit to the bare remote
+            other_mac = tmp_path / "other_mac"
+            subprocess.run(["git", "clone", str(bare_remote), str(other_mac)], check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Other Mac"], cwd=str(other_mac), check=True)
+            subprocess.run(["git", "config", "user.email", "other@example.com"], cwd=str(other_mac), check=True)
+            (other_mac / "notes.txt").write_text("synced from other mac\n", encoding="utf-8")
+            subprocess.run(["git", "add", "notes.txt"], cwd=str(other_mac), check=True)
+            subprocess.run(["git", "commit", "-m", "Add notes from Mac 2"], cwd=str(other_mac), check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=str(other_mac), check=True, capture_output=True)
+
+            # Pull into Hachimitex project!
+            code, g_pull = invoke("POST", "/api/projects/ieee_conference/git/pull", {})
+            self.assertEqual(code, 200)
+            self.assertTrue(g_pull["ok"])
+            self.assertTrue((proj_dir / "notes.txt").exists())
+            self.assertIn("synced from other mac", (proj_dir / "notes.txt").read_text(encoding="utf-8"))
+
+    def test_15_cross_platform_pdf_raster_and_win_compat(self) -> None:
+        """Verify Windows/cross-platform PNG IHDR point sizing, non-PDFKit rendering, and win_app syntax."""
+        import struct
+
+        # 1. Pure-stdlib PNG IHDR reader yields exact PDF Big Point dimensions at scale=2.0
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "page_1.png"
+            # Minimal valid PNG header (8-byte sig + IHDR chunk length/type + 1224x1584 dims)
+            p.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 1224, 1584))
+            self.assertEqual(_read_png_dimensions(p), (1224, 1584))
+            meta = _build_pages_meta_from_pngs([p], scale=2.0, renderer="ghostscript:mgs")
+            self.assertEqual(meta["page_count"], 1)
+            self.assertEqual(meta["pages"][0]["pt_width"], 612.0)
+            self.assertEqual(meta["pages"][0]["pt_height"], 792.0)
+
+        # 2. detect_engines includes git and synctex
+        eng = detect_engines()
+        self.assertIn("git", eng)
+        self.assertIn("synctex", eng)
+        self.assertIsNotNone(eng["git"])
+
+        # 3. Verify Windows desktop shell compiles cleanly
+        win_app_path = ROOT / "desktop" / "win_app.py"
+        self.assertTrue(win_app_path.exists())
+        compile(win_app_path.read_text(encoding="utf-8"), str(win_app_path), "exec")
+
+    def test_16_paginated_preview_synctex_fallback_and_range_http(self) -> None:
+        """Verify rotated-page PDFKit rendering, SyncTeX nearby-line fallback, default project order, and HTTP Range/no-store."""
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            # Default fresh-install project should be ieee_conference (clean compiling template), not autofix_demo
+            projects = ctx.store.list_projects()
+            self.assertEqual(projects[0]["id"], "ieee_conference")
+
+            # Compile a document containing comment/blank/label lines AND a 90-degree rotated landscape page
+            pdir = tmp_path / "rot_proj"
+            pdir.mkdir()
+            src = (
+                "\\documentclass{article}\n"
+                "\\usepackage{pdflscape}\n"
+                "% Comment in preamble\n"
+                "\\begin{document}\n"
+                "\\section{Portrait Section}\n"
+                "\\label{sec:portrait}\n"
+                "\n"
+                "% Comment between paragraphs\n"
+                "\n"
+                "This is a portrait paragraph on page one.\n"
+                "\\begin{landscape}\n"
+                "\\section{Landscape Table}\n"
+                "Rotated landscape content on page two.\n"
+                "\\end{landscape}\n"
+                "\\end{document}\n"
+            )
+            (pdir / "main.tex").write_text(src, encoding="utf-8")
+            res = compile_tex(
+                src,
+                pdir,
+                ctx.build_root,
+                "main.tex",
+                "pdflatex",
+                False,
+                "src",
+                PDFRENDER_BIN if PDFRENDER_BIN.exists() else None,
+            )
+            self.assertTrue(res["success"])
+            self.assertTrue(res["has_synctex"])
+            pages = res["pages"]["pages"]
+            self.assertEqual(len(pages), 2)
+            # Page 1 is portrait (612x792), Page 2 is rotated 90 deg landscape (792x612)
+            self.assertGreater(pages[0]["pt_height"], pages[0]["pt_width"])
+            self.assertGreater(pages[1]["pt_width"], pages[1]["pt_height"])
+
+            # Forward sync on preamble line 3, blank line 7, and comment line 8 should all resolve via nearby fallback!
+            bdir = ctx.build_root / res["build_id"]
+            for ln in (3, 6, 7, 8, 10, 13):
+                fs = forward_sync(bdir, "main.tex", ln, 1)
+                self.assertTrue(fs["ok"], f"Forward sync should succeed on line {ln}: {fs}")
+                self.assertTrue(len(fs["boxes"]) >= 1)
+
+            # Verify HTTP HEAD, Range (206), and Cache-Control: no-store on page PNG
+            handler_cls = make_handler(ctx)
+
+            def invoke_raw(method: str, path: str, extra_headers: str = ""):
+                req = f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{extra_headers}\r\n".encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req)
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                head, _, body = sock._out.getvalue().partition(b"\r\n\r\n")
+                head_text = head.decode("utf-8", errors="replace")
+                status = int(head_text.splitlines()[0].split()[1])
+                return status, head_text, body
+
+            bid = res["build_id"]
+            st_head, h_head, b_head = invoke_raw("HEAD", f"/api/build/{bid}/pdf")
+            self.assertEqual(st_head, 200)
+            self.assertEqual(b_head, b"")
+            self.assertIn("Accept-Ranges: bytes", h_head)
+
+            st_rng, h_rng, b_rng = invoke_raw("GET", f"/api/build/{bid}/pdf", "Range: bytes=0-7\r\n")
+            self.assertEqual(st_rng, 206)
+            self.assertEqual(len(b_rng), 8)
+            self.assertTrue(b_rng.startswith(b"%PDF-"))
+            self.assertIn("Content-Range: bytes 0-7/", h_rng)
+
+            st_png, h_png, b_png = invoke_raw("GET", f"/api/build/{bid}/page/2.png?v=12345")
+            self.assertEqual(st_png, 200)
+            self.assertTrue(b_png.startswith(b"\x89PNG"))
+            self.assertIn("Cache-Control: no-store", h_png)
+
+    def test_17_github_oauth_auto_repo_and_cross_device_clone(self) -> None:
+        """End-to-end verification of GitHub OAuth Device Flow, auto-create private repo + push, and second-machine clone."""
+        import base64
+        import io
+        import subprocess
+        from unittest import mock
+
+        # 1. Pure helper tests: repo slug sanitization & secure GIT_CONFIG_COUNT header injection
+        self.assertEqual(sanitize_repo_name("IEEE 顶会双栏论文 (IEEEtran)", "ieee_conference"), "hachimitex-ieee-ieeetran")
+        self.assertEqual(sanitize_repo_name("我的博士论文", "local_a1b2c3"), "hachimitex-local_a1b2c3")
+        env_gh = build_github_git_env({}, "gho_secret_token", "https://github.com/alice/hachimitex-paper.git")
+        self.assertEqual(env_gh["GIT_CONFIG_COUNT"], "1")
+        self.assertEqual(env_gh["GIT_CONFIG_KEY_0"], "http.https://github.com/.extraheader")
+        expected_b64 = base64.b64encode(b"x-access-token:gho_secret_token").decode("ascii")
+        self.assertEqual(env_gh["GIT_CONFIG_VALUE_0"], f"AUTHORIZATION: basic {expected_b64}")
+        # Never send GitHub token to non-GitHub remotes (e.g. Gitee / Overleaf)
+        env_other = build_github_git_env({}, "gho_secret_token", "https://gitee.com/alice/paper.git")
+        self.assertNotIn("GIT_CONFIG_COUNT", env_other)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bare_dir = tmp_path / "mock_github_bare"
+            bare_dir.mkdir()
+            created_repos: dict = {}
+            poll_calls = {"n": 0}
+
+            def fake_http_json(url, method="GET", headers=None, json_body=None, form_body=None, timeout=18):
+                # OAuth Device Flow start
+                if url.endswith("/login/device/code") and method == "POST":
+                    return 200, {
+                        "device_code": "dev_code_xyz",
+                        "user_code": "HACH-2027",
+                        "verification_uri": "https://github.com/login/device",
+                        "expires_in": 900,
+                        "interval": 5,
+                    }
+                # OAuth Device Flow poll (1st call pending, 2nd call authorized)
+                if url.endswith("/login/oauth/access_token") and method == "POST":
+                    poll_calls["n"] += 1
+                    if poll_calls["n"] == 1:
+                        return 200, {"error": "authorization_pending"}
+                    return 200, {"access_token": "gho_mock_valid_token_9999", "token_type": "bearer", "scope": "repo,read:user"}
+                # Require valid Bearer token for API calls
+                auth = (headers or {}).get("Authorization", "")
+                if auth != "Bearer gho_mock_valid_token_9999":
+                    return 401, {"message": "Bad credentials"}
+                if url.endswith("/user") and method == "GET":
+                    return 200, {
+                        "id": 42,
+                        "login": "alice-research",
+                        "name": "Alice Zhang",
+                        "email": "alice@lab.edu",
+                        "avatar_url": "https://avatars.githubusercontent.com/u/42",
+                        "html_url": "https://github.com/alice-research",
+                    }
+                if url.endswith("/user/repos") and method == "POST":
+                    rname = str((json_body or {}).get("name") or "hachimitex-paper")
+                    if rname in created_repos:
+                        return 422, {"message": "Repository creation failed: name already exists"}
+                    bare_path = bare_dir / f"{rname}.git"
+                    subprocess.run(["git", "init", "--bare", "-b", "main", str(bare_path)], check=True, capture_output=True)
+                    repo_obj = {
+                        "id": 100 + len(created_repos),
+                        "name": rname,
+                        "full_name": f"alice-research/{rname}",
+                        "owner": {"login": "alice-research"},
+                        "private": bool((json_body or {}).get("private", True)),
+                        "description": str((json_body or {}).get("description") or ""),
+                        "clone_url": str(bare_path),  # real local bare git repo for end-to-end push & clone!
+                        "html_url": f"https://github.com/alice-research/{rname}",
+                        "default_branch": "main",
+                        "updated_at": "2027-01-01T17:30:00Z",
+                        "size": 10,
+                        "topics": [],
+                    }
+                    created_repos[rname] = repo_obj
+                    return 201, repo_obj
+                if "/topics" in url and method == "PUT":
+                    for rname, robj in created_repos.items():
+                        if f"/{rname}/topics" in url:
+                            robj["topics"] = list((json_body or {}).get("names") or [])
+                    return 200, {"names": (json_body or {}).get("names") or []}
+                if "/user/repos?" in url and method == "GET":
+                    return 200, {"items": list(created_repos.values())}
+                return 404, {"message": f"Not mocked: {method} {url}"}
+
+            # Machine 1 (e.g. Mac): OAuth Device Login -> Auto-Create Private Repo -> Initial Push
+            ctx_mac = AppContext(ROOT, tmp_path / "mac_data", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            handler_cls = make_handler(ctx_mac)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                head, _, payload = sock._out.getvalue().partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode().split()[1])
+                return status_code, json.loads(payload.decode())
+
+            with mock.patch("engine.github_sync._http_json", side_effect=fake_http_json):
+                # Start OAuth Device Flow
+                c, start_res = invoke("POST", "/api/github/oauth/start", {"client_id": "Ov23liTestClientId"})
+                self.assertEqual(c, 200)
+                self.assertEqual(start_res["user_code"], "HACH-2027")
+
+                # First poll -> pending
+                c, p1 = invoke("POST", "/api/github/oauth/poll", {"client_id": "Ov23liTestClientId", "device_code": "dev_code_xyz"})
+                self.assertEqual(c, 200)
+                self.assertEqual(p1["status"], "pending")
+
+                # Second poll -> authorized + profile persisted (and raw token never leaked via GET /api/github/status!)
+                c, p2 = invoke("POST", "/api/github/oauth/poll", {"client_id": "Ov23liTestClientId", "device_code": "dev_code_xyz"})
+                self.assertEqual(c, 200)
+                self.assertEqual(p2["status"], "authorized")
+                self.assertEqual(p2["github"]["login"], "alice-research")
+
+                c, st = invoke("GET", "/api/github/status")
+                self.assertEqual(c, 200)
+                self.assertTrue(st["logged_in"])
+                self.assertNotIn("gho_mock_valid_token_9999", json.dumps(st))
+
+                # Auto-create private sync repo for `ieee_conference` & perform initial push!
+                c, cr = invoke(
+                    "POST",
+                    "/api/projects/ieee_conference/github/create-and-sync",
+                    {"repo_name": "hachimitex-ieee-2027", "private": True},
+                )
+                self.assertEqual(c, 200)
+                self.assertTrue(cr["ok"])
+                self.assertTrue(cr["repo"]["private"])
+                self.assertTrue(cr["repo"]["is_hachimitex"])
+                self.assertTrue(cr["push_result"]["pushed"])
+                self.assertEqual(cr["repo"]["full_name"], "alice-research/hachimitex-ieee-2027")
+
+                # Verify .git/config does NOT contain the GitHub token in plaintext!
+                ieee_dir = Path(str(ctx_mac.store.get_project("ieee_conference")["path"]))
+                git_cfg = (ieee_dir / ".git" / "config").read_text(encoding="utf-8")
+                self.assertNotIn("gho_mock_valid_token_9999", git_cfg)
+
+                # List repos -> shows our new repo marked as already linked locally on Machine 1
+                c, rlist = invoke("GET", "/api/github/repos")
+                self.assertEqual(c, 200)
+                self.assertEqual(len(rlist["repos"]), 1)
+                self.assertEqual(rlist["repos"][0]["local_project_id"], "ieee_conference")
+
+                # Machine 2 (e.g. fresh Windows PC): sign in with same GitHub account & clone from Cloud Library!
+                ctx_win = AppContext(ROOT, tmp_path / "win_data", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+                ctx_win.store.save_github_session(
+                    "gho_mock_valid_token_9999",
+                    {"login": "alice-research", "name": "Alice Zhang", "email": "alice@lab.edu"},
+                    auth_method="oauth_device",
+                )
+                win_repos = ctx_win.store.github_list_repos()["repos"]
+                self.assertEqual(len(win_repos), 1)
+                self.assertIsNone(win_repos[0]["local_project_id"])
+
+                clone_res = ctx_win.store.github_clone_repo(
+                    clone_url=win_repos[0]["clone_url"],
+                    repo_name=win_repos[0]["name"],
+                    display_name="IEEE 2027 Cloned",
+                )
+                self.assertTrue(clone_res["ok"])
+                self.assertFalse(clone_res["already_exists"])
+                cloned_proj = clone_res["project"]
+                self.assertEqual(cloned_proj["main_file"], "main.tex")
+                cloned_main = Path(str(cloned_proj["path"])) / "main.tex"
+                self.assertTrue(cloned_main.exists())
+                self.assertIn("IEEEtran", cloned_main.read_text(encoding="utf-8"))
+
+                # Second clone call recognizes existing local project cleanly
+                clone_again = ctx_win.store.github_clone_repo(
+                    clone_url=win_repos[0]["clone_url"],
+                    repo_name=win_repos[0]["name"],
+                )
+                self.assertTrue(clone_again["already_exists"])
+                self.assertEqual(clone_again["project"]["id"], cloned_proj["id"])
+
+                # Logout clears session cleanly while preserving client_id
+                c, lo = invoke("POST", "/api/github/logout", {})
+                self.assertEqual(c, 200)
+                self.assertFalse(lo["github"]["logged_in"])
+                self.assertEqual(lo["github"]["client_id"], "Ov23liTestClientId")
+
+    def test_18_github_one_click_web_oauth_pkce_callback(self) -> None:
+        """End-to-end verification of zero-device-code 1-click GitHub Web OAuth + PKCE S256 callback."""
+        import base64
+        import hashlib
+        import io
+        from unittest import mock
+        from urllib.parse import parse_qs, urlparse
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(ROOT, Path(tmp) / "web_oauth_data", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx.server_port = 51923
+            handler_cls = make_handler(ctx)
+
+            def invoke_raw(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:51923\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                head, _, payload = sock._out.getvalue().partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode().split()[1])
+                return status_code, payload
+
+            captured_challenge = {"val": ""}
+
+            def fake_http_json(url, method="GET", headers=None, json_body=None, form_body=None, timeout=18):
+                if url == "https://hachimitex-oauth.example.workers.dev/exchange" and method == "POST":
+                    verifier = str((json_body or {}).get("code_verifier") or "")
+                    computed = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+                    self.assertEqual(computed, captured_challenge["val"], "PKCE S256 verifier must match challenge!")
+                    self.assertEqual((json_body or {}).get("code"), "gh_temp_code_777")
+                    return 200, {"access_token": "gho_web_pkce_token_888", "token_type": "bearer", "scope": "repo,read:user"}
+                if url.endswith("/user") and method == "GET":
+                    self.assertEqual((headers or {}).get("Authorization"), "Bearer gho_web_pkce_token_888")
+                    return 200, {"id": 99, "login": "bob-latex", "name": "Bob Li", "email": "bob@uni.edu", "avatar_url": ""}
+                return 404, {"message": f"Unexpected URL: {url}"}
+
+            with mock.patch("engine.github_sync._http_json", side_effect=fake_http_json):
+                # 1. Start 1-click Web OAuth -> builds GitHub authorize URL with PKCE S256 & encoded port
+                code, raw = invoke_raw(
+                    "POST",
+                    "/api/github/oauth/web/start",
+                    {
+                        "client_id": "Ov23liWebApp01",
+                        "oauth_proxy_url": "https://hachimitex-oauth.example.workers.dev",
+                        "open_browser": False,
+                    },
+                )
+                self.assertEqual(code, 200)
+                start_res = json.loads(raw.decode())
+                auth_parsed = urlparse(start_res["authorize_url"])
+                auth_qs = parse_qs(auth_parsed.query)
+                self.assertEqual(auth_qs["client_id"][0], "Ov23liWebApp01")
+                self.assertEqual(auth_qs["redirect_uri"][0], "https://hachimitex-oauth.example.workers.dev/callback")
+                self.assertEqual(auth_qs["code_challenge_method"][0], "S256")
+                captured_challenge["val"] = auth_qs["code_challenge"][0]
+
+                state_val = start_res["state"]
+                decoded = decode_oauth_state(state_val)
+                self.assertIsNotNone(decoded)
+                self.assertEqual(decoded["port"], 51923)
+
+                # 2. Before browser clicks Authorize -> status is pending
+                code, raw = invoke_raw("GET", f"/api/github/oauth/web/status?state={state_val}")
+                self.assertEqual(code, 200)
+                self.assertEqual(json.loads(raw.decode())["status"], "pending")
+
+                # 3. Forged state (CSRF) rejected cleanly with 400
+                code, _ = invoke_raw("GET", "/api/github/oauth/callback?code=evil&state=forged_state")
+                self.assertEqual(code, 400)
+
+                # 4. Real Worker -> localhost callback completes PKCE exchange & renders Apple success HTML page
+                code, html_bytes = invoke_raw("GET", f"/api/github/oauth/callback?code=gh_temp_code_777&state={state_val}")
+                self.assertEqual(code, 200)
+                html_str = html_bytes.decode("utf-8")
+                self.assertIn("@bob-latex", html_str)
+                self.assertIn("/static/assets/icon.png", html_str)
+
+                # 5. Desktop UI poll sees authorized immediately + preserves oauth_proxy_url across logout
+                code, raw = invoke_raw("GET", f"/api/github/oauth/web/status?state={state_val}")
+                self.assertEqual(code, 200)
+                st_res = json.loads(raw.decode())
+                self.assertEqual(st_res["status"], "authorized")
+                self.assertEqual(st_res["github"]["login"], "bob-latex")
+                self.assertEqual(st_res["github"]["oauth_proxy_url"], "https://hachimitex-oauth.example.workers.dev")
+
+    def test_19_submission_zip_exporter_and_comment_stripping(self) -> None:
+        """Verify safe LaTeX comment stripping (preserving \\% and verbatim) and clean arXiv .zip export with .bbl."""
+        import zipfile
+
+        sample = (
+            "% Secret author todo note\n"
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "Accuracy reached 99.5\\% on test set. % private comment to strip\n"
+            "\\begin{verbatim}\n"
+            "keep % inside verbatim literally!\n"
+            "\\end{verbatim}\n"
+            "\\end{document}\n"
+        )
+        cleaned = strip_latex_comments(sample)
+        self.assertNotIn("Secret author todo", cleaned)
+        self.assertNotIn("private comment", cleaned)
+        self.assertIn("99.5\\%", cleaned)
+        self.assertIn("keep % inside verbatim literally!", cleaned)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pdir = tmp_path / "arxiv_proj"
+            (pdir / "figures").mkdir(parents=True)
+            (pdir / ".git").mkdir()
+            (pdir / ".git" / "config").write_text("secret", encoding="utf-8")
+            (pdir / "main.tex").write_text(sample, encoding="utf-8")
+            (pdir / "main.aux").write_text("junk aux", encoding="utf-8")
+            (pdir / "main.pdf").write_bytes(b"%PDF-output-skip")
+            (pdir / "figures" / "arch.pdf").write_bytes(b"%PDF-figure-keep")
+            (pdir / "refs.bib").write_text("@article{k, title={T}}\n", encoding="utf-8")
+
+            bdir = tmp_path / "build"
+            bdir.mkdir()
+            (bdir / "main.bbl").write_text("\\begin{thebibliography}{1}\\end{thebibliography}\n", encoding="utf-8")
+
+            res = export_submission_zip(
+                project_dir=pdir,
+                export_dir=tmp_path / "exports",
+                project_name="ICML2027",
+                main_file="main.tex",
+                build_dir=bdir,
+                strip_comments=True,
+                include_bbl=True,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["included_bbl"])
+            self.assertEqual(res["stripped_tex_count"], 1)
+
+            with zipfile.ZipFile(res["zip_path"], "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("main.tex", names)
+                self.assertIn("main.bbl", names)
+                self.assertIn("refs.bib", names)
+                self.assertIn("figures/arch.pdf", names)
+                self.assertNotIn("main.aux", names)
+                self.assertNotIn("main.pdf", names)
+                self.assertNotIn(".git/config", names)
+                zipped_tex = zf.read("main.tex").decode("utf-8")
+                self.assertNotIn("Secret author todo", zipped_tex)
+                self.assertIn("99.5\\%", zipped_tex)
+            # Original disk file must remain untouched!
+            self.assertIn("Secret author todo", (pdir / "main.tex").read_text(encoding="utf-8"))
+
+    def test_20_image_upload_export_zip_http_and_auto_sync_prefs(self) -> None:
+        """Verify clipboard image upload API, export-zip HTTP download, and auto-sync setting persistence."""
+        import base64
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                handler_cls(sock, ("127.0.0.1", 0), None)
+                head, _, payload = sock._out.getvalue().partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode().split()[1])
+                return status_code, payload
+
+            # 1. Auto-sync settings default to True and persist cleanly
+            code, raw = invoke("GET", "/api/settings")
+            self.assertEqual(code, 200)
+            s0 = json.loads(raw.decode())
+            self.assertTrue(s0["sync"]["auto_sync_on_compile"])
+            self.assertTrue(s0["sync"]["auto_pull_on_open"])
+
+            code, raw = invoke("PUT", "/api/settings", {"sync": {"auto_sync_on_compile": False}})
+            self.assertEqual(code, 200)
+            self.assertFalse(json.loads(raw.decode())["sync"]["auto_sync_on_compile"])
+
+            # 2. Clipboard image upload into figures/ with deduplicated filename
+            tiny_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+            b64_url = "data:image/png;base64," + base64.b64encode(tiny_png).decode("ascii")
+            code, raw = invoke(
+                "POST",
+                "/api/projects/ieee_conference/upload-image",
+                {"data_base64": b64_url, "ext": "png", "filename": "curve.png"},
+            )
+            self.assertEqual(code, 200)
+            up = json.loads(raw.decode())
+            self.assertEqual(up["rel_path"], "figures/curve.png")
+            proj_dir = Path(str(ctx.store.get_project("ieee_conference")["path"]))
+            self.assertEqual((proj_dir / "figures" / "curve.png").read_bytes(), tiny_png)
+
+            # 3. Export clean .zip over HTTP and verify download endpoint returns valid PK zip
+            code, raw = invoke(
+                "POST",
+                "/api/projects/ieee_conference/export-zip",
+                {"strip_comments": True, "include_bbl": False, "reveal": False},
+            )
+            self.assertEqual(code, 200)
+            exp = json.loads(raw.decode())
+            self.assertTrue(exp["ok"])
+            self.assertIn("figures/curve.png", exp["files"])
+
+            code, zip_bytes = invoke("GET", exp["download_url"])
+            self.assertEqual(code, 200)
+            self.assertTrue(zip_bytes.startswith(b"PK"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

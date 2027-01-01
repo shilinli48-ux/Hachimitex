@@ -1,0 +1,130 @@
+name: Build & Release Hachimitex (macOS + Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.3.0)"
+        required: true
+        default: "v0.3.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (.dmg + .zip)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Python & JS syntax
+        run: |
+          python3 -m compileall -q engine desktop
+          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); print("JS_OK");'
+
+      - name: Build Hachimitex.app
+        run: |
+          chmod +x desktop/build_app.sh launch.sh
+          ./desktop/build_app.sh
+          plutil -lint dist/Hachimitex.app/Contents/Info.plist
+
+      - name: Package macOS .dmg and .zip
+        run: |
+          mkdir -p release_assets dmg_stage
+          cp -R dist/Hachimitex.app dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create \
+            -volname "Hachimitex" \
+            -srcfolder dmg_stage \
+            -ov -format UDZO \
+            release_assets/Hachimitex-macOS.dmg
+          ditto -c -k --sequesterRsrc --keepParent dist/Hachimitex.app release_assets/Hachimitex-macOS.zip
+          ls -lh release_assets/
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hachimitex-macos
+          path: release_assets/*
+
+  build-windows:
+    name: Build Windows Portable (.zip)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify Python syntax
+        run: python -m compileall -q engine desktop
+
+      - name: Build Windows portable Hachimitex.exe
+        shell: pwsh
+        run: |
+          .\desktop\build_win.ps1
+          New-Item -ItemType Directory -Force -Path release_assets | Out-Null
+          Copy-Item README.md dist\Hachimitex\README.md -Force
+          Compress-Archive -Path dist\Hachimitex\* -DestinationPath release_assets\Hachimitex-Windows-x64.zip -Force
+          Get-ChildItem release_assets
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hachimitex-windows
+          path: release_assets/Hachimitex-Windows-x64.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all_assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          ls -lh all_assets/
+          cat << 'EOF' > release_notes.md
+          ## Hachimitex 桌面端发布（macOS + Windows）
+
+          本地优先、Apple 极简设计的 AI 原生 LaTeX 论文编译工作台。
+
+          ### 下载说明
+          - **macOS (Apple Silicon)**：下载 `Hachimitex-macOS.dmg`（或 `Hachimitex-macOS.zip`），拖入「应用程序」即可运行。
+            > 首次打开如遇 macOS 未签名拦截，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行 `xattr -cr /Applications/Hachimitex.app`。
+          - **Windows (64位绿色便携版)**：下载 `Hachimitex-Windows-x64.zip`，解压到任意目录后双击 `Hachimitex.exe` 即可启动（已内置 PyMuPDF 高清分页渲染，无需额外配置）。
+
+          ### 核心特性
+          - 本地多引擎编译（XeLaTeX / pdfLaTeX / LuaLaTeX / BibTeX / Biber）+ 自动补全缺失宏包 + 实时 AST 诊断
+          - 高清分页 PDF 预览 + 源码 ↔ PDF SyncTeX 双向跳转
+          - 语法高亮 + 上下文智能补全（`\cite` / `\ref` / `\begin` / 插图 / 宏命令）
+          - `⌥+点击` / `⌥T` 单段 AST 保护翻译（绝不破坏公式与引用）+ `⌘K` 多源学术文献检索自动加 BibTeX
+          - `⌘V` 剪贴板截图直接保存插图 + `⌘F` 查找替换 + 精准去宏字数统计 + 交互式符号/语法/宏包速查手册
+          - GitHub 一键浏览器登录 + 自动创建私有同步仓库 + 编译自动保存后台同步 + 一键导出 arXiv 干净源码包（`.zip`）
+          EOF
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" all_assets/* --clobber
+          else
+            gh release create "$RELEASE_TAG" all_assets/* \
+              --title "Hachimitex $RELEASE_TAG" \
+              --notes-file release_notes.md
+          fi

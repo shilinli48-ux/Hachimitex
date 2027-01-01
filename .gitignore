@@ -1,0 +1,25 @@
+# Build & packaging outputs
+dist/
+build/
+*.spec
+desktop/bin/
+*.dmg
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local secrets & runtime state
+.env
+.env.*
+*.log
+.hachimitex/

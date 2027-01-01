@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hachimitex</title>
+  <link rel="icon" type="image/png" href="/static/assets/icon.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="theme-light">
+  <!-- Unified macOS Frosted Top Toolbar (Icon-First Minimalist) -->
+  <header class="topbar" id="topbar">
+    <div class="topbar-left">
+      <button id="btnToggleSidebar" class="icon-btn" data-tip="收起 / 展开左侧栏|⌘\" aria-label="切换左侧栏">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/>
+          <line x1="7.5" y1="3.5" x2="7.5" y2="16.5"/>
+        </svg>
+      </button>
+
+      <div class="brand">
+        <img class="brand-logo-img" src="/static/assets/icon.png" alt="Hachimitex" draggable="false" />
+        <span class="brand-name">Hachimitex</span>
+      </div>
+
+      <span class="topbar-sep"></span>
+
+      <div class="project-picker">
+        <select id="projectSelect" class="select-apple" data-tip="切换当前项目"></select>
+        <button id="btnNewProject" class="icon-btn" data-tip="从模板新建项目" aria-label="新建项目">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <line x1="10" y1="4.5" x2="10" y2="15.5"/>
+            <line x1="4.5" y1="10" x2="15.5" y2="10"/>
+          </svg>
+        </button>
+        <button id="btnOpenFolder" class="icon-btn" data-tip="打开本机 LaTeX 模板文件夹" aria-label="打开本地模板">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.5 6.5A2 2 0 0 1 4.5 4.5h3.1l1.7 2h6.2a2 2 0 0 1 2 2v5.5a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-7.5Z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <button id="btnCompile" class="icon-btn icon-btn-primary" data-tip="编译 PDF|⌘B" aria-label="编译 PDF">
+        <svg id="compileIconPlay" viewBox="0 0 18 18" fill="currentColor">
+          <path d="M5.2 3.7a.85.85 0 0 1 1.3-.72l7.7 5.05a.85.85 0 0 1 0 1.44l-7.7 5.05a.85.85 0 0 1-1.3-.72V3.7Z"/>
+        </svg>
+        <svg id="compileIconSpin" class="spin hidden" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M9 2.5a6.5 6.5 0 1 1-5.6 3.2"/>
+        </svg>
+      </button>
+
+      <label id="lblAutoPkg" class="icon-toggle" data-tip="自动补全缺失宏包：已开启" aria-label="自动补全宏包">
+        <input type="checkbox" id="chkAutoPkg" checked />
+        <span class="icon-toggle-face">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 2.8 16.5 6.4v7.2L10 17.2l-6.5-3.6V6.4L10 2.8Z"/>
+            <path d="M10 17.2V10M16.5 6.4 10 10 3.5 6.4"/>
+          </svg>
+        </span>
+      </label>
+
+      <select id="engineSelect" class="select-apple select-subtle" data-tip="切换底层 TeX 编译引擎">
+        <option value="auto">自动</option>
+        <option value="xelatex">XeLaTeX</option>
+        <option value="pdflatex">pdfLaTeX</option>
+        <option value="lualatex">LuaLaTeX</option>
+      </select>
+    </div>
+
+    <div class="topbar-right">
+      <button id="btnApiSettings" class="icon-btn icon-btn-badged" data-tip="大模型 API 设置 · 离线演示" aria-label="模型 API 设置">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10 3.2 11.6 7.8 16.2 9.4 11.6 11 10 15.6 8.4 11 3.8 9.4 8.4 7.8 10 3.2Z"/>
+          <path d="M15.2 3.5v2.4M14 4.7h2.4"/>
+        </svg>
+        <span id="apiDot" class="status-dot dot-badge dot-amber"></span>
+      </button>
+
+      <button id="btnCloudSync" class="icon-btn icon-btn-badged" data-tip="GitHub 登录与云端自动同步" aria-label="GitHub 同步">
+        <svg viewBox="0 0 20 20" fill="currentColor">
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M10 2.2a7.8 7.8 0 0 0-2.47 15.2c.39.07.53-.17.53-.38 0-.18-.01-.79-.01-1.44-2.16.47-2.62-.92-2.62-.92-.35-.9-.86-1.14-.86-1.14-.71-.48.05-.47.05-.47.78.06 1.2.8 1.2.8.69 1.2 1.82.85 2.27.65.07-.5.27-.85.49-1.05-1.72-.2-3.54-.86-3.54-3.83 0-.85.3-1.54.8-2.08-.08-.2-.35-.98.08-2.05 0 0 .65-.21 2.14.8a7.4 7.4 0 0 1 3.9 0c1.49-1.01 2.14-.8 2.14-.8.43 1.07.16 1.85.08 2.05.5.54.8 1.23.8 2.08 0 2.98-1.82 3.63-3.55 3.82.28.24.53.72.53 1.45 0 1.05-.01 1.89-.01 2.15 0 .21.14.45.54.38A7.8 7.8 0 0 0 10 2.2Z"/>
+        </svg>
+        <span id="syncDot" class="status-dot dot-badge dot-muted"></span>
+      </button>
+
+      <button id="btnTheme" class="icon-btn" data-tip="切换深色外观" aria-label="切换外观">
+        <svg id="themeIconSun" class="hidden" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <circle cx="10" cy="10" r="3.5"/>
+          <path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M15.3 4.7L14 6M6 14l-1.3 1.3"/>
+        </svg>
+        <svg id="themeIconMoon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16.2 12.2A6.5 6.5 0 0 1 7.8 3.8a6.5 6.5 0 1 0 8.4 8.4Z"/>
+        </svg>
+      </button>
+
+      <button id="btnHelp" class="icon-btn" data-tip="帮助与 LaTeX 符号 / 语法 / 宏包速查|⌘/" aria-label="帮助与速查">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="10" cy="10" r="7.2"/>
+          <path d="M7.9 7.8a2.2 2.2 0 1 1 3.3 1.9c-.7.4-1.2.9-1.2 1.8"/>
+          <circle cx="10" cy="14" r="0.65" fill="currentColor" stroke="none"/>
+        </svg>
+      </button>
+
+      <button id="btnSettings" class="icon-btn" data-tip="偏好设置与快捷键指令|⌘," aria-label="偏好设置">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="10" cy="10" r="2.7"/>
+          <path d="M10 2.6v1.9M10 15.5v1.9M4.8 4.8l1.3 1.3M13.9 13.9l1.3 1.3M2.6 10h1.9M15.5 10h1.9M4.8 15.2l1.3-1.3M13.9 6.1l1.3-1.3"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <!-- Left Sidebar (Apple Vibrancy Inspector Style, Collapsible) -->
+    <aside id="leftSidebar" class="sidebar">
+      <div class="sidebar-top-bar">
+        <span class="sidebar-top-title">导航</span>
+        <button id="btnMinimizeSidebar" class="icon-btn icon-btn-sm" data-tip="最小化左侧栏|⌘\" aria-label="最小化左侧栏">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.5 3.5 6 8l4.5 4.5"/>
+          </svg>
+        </button>
+      </div>
+
+      <section class="sidebar-section sidebar-outline" data-section="outline">
+        <div class="section-header section-collapsible">
+          <span class="section-title-wrap">
+            <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+            章节大纲
+          </span>
+          <span id="outlineBadge" class="pill-count">0</span>
+        </div>
+        <div class="section-body">
+          <div id="outlineTree" class="outline-tree">
+            <div class="muted-hint">正在解析文档结构…</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sidebar-section sidebar-files" data-section="files">
+        <div class="section-header section-collapsible">
+          <span class="section-title-wrap">
+            <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+            项目文件
+          </span>
+          <button id="btnNewFile" class="icon-btn icon-btn-xs" data-tip="新建 .tex / .bib 文件" aria-label="新建文件">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <line x1="8" y1="3.5" x2="8" y2="12.5"/><line x1="3.5" y1="8" x2="12.5" y2="8"/>
+            </svg>
+          </button>
+        </div>
+        <div class="section-body">
+          <ul id="fileList" class="file-list"></ul>
+        </div>
+      </section>
+
+      <section class="sidebar-section sidebar-pkgs" data-section="pkgs">
+        <div class="section-header section-collapsible">
+          <span class="section-title-wrap">
+            <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+            宏包依赖
+          </span>
+          <span id="pkgBadge" class="pill-status ok">完整</span>
+        </div>
+        <div class="section-body">
+          <div id="pkgPanel" class="pkg-panel">
+            <div class="muted-hint">分析中…</div>
+          </div>
+          <button id="btnInjectPkgs" class="btn btn-tinted btn-full hidden">写入缺失宏包</button>
+        </div>
+      </section>
+
+      <section class="sidebar-section sidebar-env collapsed" data-section="env">
+        <div class="section-header section-collapsible">
+          <span class="section-title-wrap">
+            <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+            本机环境
+          </span>
+        </div>
+        <div class="section-body">
+          <div id="envBadges" class="env-badges"></div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Center Pane: Clean Code Editor + Floating Translation Popover + Collapsible Drawer -->
+    <section class="editor-pane" id="editorPane">
+      <div class="pane-header">
+        <div class="pane-header-left">
+          <span id="currentFileLabel" class="file-pill">main.tex</span>
+          <span id="saveStatus" class="save-status">已保存</span>
+          <span id="cursorPos" class="cursor-pos">行 1, 列 1</span>
+          <span id="wordCountBadge" class="word-count-pill" data-tip="去除 LaTeX 宏命令与注释后的正文字数">0 词</span>
+        </div>
+        <div class="pane-header-right">
+          <button id="btnFixAll" class="icon-btn icon-btn-sm icon-btn-warn hidden" data-tip="一键修复所有可自动修复的问题" aria-label="一键修复">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.2 3.2a3.2 3.2 0 0 0-3.8 4.4L3 11a1.3 1.3 0 0 0 1.8 1.8l3.4-3.4a3.2 3.2 0 0 0 4.4-3.8l-1.9 1.9-1.8-1.8 1.9-1.9Z"/>
+            </svg>
+            <span id="fixAllCount" class="icon-count-badge">0</span>
+          </button>
+          <button id="btnBibSearch" class="icon-btn icon-btn-sm" data-tip="搜论文 / 自动添加 BibTeX|⌘K" aria-label="文献检索">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 3.5A1.5 1.5 0 0 1 4.5 2H13v11.5H4.5A1.5 1.5 0 0 0 3 15V3.5Z"/>
+              <path d="M3 13.5A1.5 1.5 0 0 1 4.5 12H13"/>
+            </svg>
+          </button>
+          <button id="btnTranslatePara" class="icon-btn icon-btn-sm icon-btn-accent" data-tip="自动选中并翻译当前段落|⌥T" aria-label="翻译段落">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 4h7M6 2.5V4M8 4c-.6 2.7-2.4 5-5 6.2M4.3 6.2c.9 1.5 2.2 2.8 3.8 3.6"/>
+              <path d="m9.2 13.5 2.3-6 2.3 6M9.9 11.7h3.2"/>
+            </svg>
+          </button>
+          <button id="btnJumpToPdf" class="icon-btn icon-btn-sm" data-tip="正向跳转到 PDF 对应位置|⌘J" aria-label="跳至 PDF">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="8" r="5"/>
+              <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/>
+              <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2"/>
+            </svg>
+          </button>
+          <button id="btnAiPolish" class="icon-btn icon-btn-sm" data-tip="AI 学术润色选中段" aria-label="学术润色">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 2.2 9.3 6l3.8 1.3-3.8 1.3L8 12.4 6.7 8.6 2.9 7.3 6.7 6 8 2.2Z"/>
+            </svg>
+          </button>
+          <button id="btnFind" class="icon-btn icon-btn-sm" data-tip="查找与替换|⌘F" aria-label="查找替换">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="7" cy="7" r="4.3"/>
+              <path d="m10.4 10.4 3 3"/>
+            </svg>
+          </button>
+          <button id="btnUndo" class="icon-btn icon-btn-sm" data-tip="撤销|⌘Z" aria-label="撤销" disabled>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.2 6.2H10a3.4 3.4 0 1 1 0 6.8H7.2"/>
+              <path d="M6.4 3.8 4 6.2l2.4 2.4"/>
+            </svg>
+          </button>
+          <button id="btnRedo" class="icon-btn icon-btn-sm" data-tip="重做|⇧⌘Z" aria-label="重做" disabled>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11.8 6.2H6a3.4 3.4 0 1 0 0 6.8h2.8"/>
+              <path d="M9.6 3.8 12 6.2l-2.4 2.4"/>
+            </svg>
+          </button>
+          <button id="btnSave" class="icon-btn icon-btn-sm" data-tip="保存当前文件|⌘S" aria-label="保存">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 2.5h8.2L13.5 4.8V13a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .5-.8Z"/>
+              <path d="M5.2 2.5v3.3h5V2.5M5 13.8V9.5h6v4.3"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Code Editor with Line Gutter, Syntax Highlight Overlay, Find/Replace & Autocomplete -->
+      <div class="editor-wrapper" id="editorWrapper">
+        <div id="lineGutter" class="line-gutter" aria-hidden="true" title="双击行号跳转到 PDF">1</div>
+        <div id="editorLineFlash" class="editor-line-flash hidden" aria-hidden="true"></div>
+        <pre id="editorHighlight" class="editor-highlight" aria-hidden="true"></pre>
+        <textarea id="codeEditor" class="code-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+
+        <!-- Drag & Drop Image Hint Overlay -->
+        <div id="imgDropOverlay" class="img-drop-overlay hidden">
+          <div class="img-drop-card">松手将图片保存到 <code>figures/</code> 并自动插入 <code>\begin{figure}</code></div>
+        </div>
+
+        <!-- Floating Apple Find & Replace Bar (⌘F / ⌥⌘F) -->
+        <div id="findReplaceBar" class="find-replace-bar hidden">
+          <div class="find-row">
+            <button id="btnToggleReplaceRow" class="icon-btn icon-btn-xs" data-tip="展开 / 收起替换" aria-label="展开替换">
+              <svg class="find-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 3 7.5 6 4.5 9"/></svg>
+            </button>
+            <input id="findInput" class="find-input" type="text" placeholder="查找…" autocomplete="off" spellcheck="false" />
+            <span id="findMatchCount" class="find-count">0/0</span>
+            <button id="btnFindCase" class="find-opt-btn" data-tip="区分大小写" aria-label="区分大小写">Aa</button>
+            <button id="btnFindRegex" class="find-opt-btn" data-tip="正则表达式" aria-label="正则">.*</button>
+            <button id="btnFindPrev" class="icon-btn icon-btn-xs" data-tip="上一个匹配|⇧Enter" aria-label="上一个">
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5 6 4.5 9 7.5"/></svg>
+            </button>
+            <button id="btnFindNext" class="icon-btn icon-btn-xs" data-tip="下一个匹配|Enter" aria-label="下一个">
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+            </button>
+            <button id="btnCloseFind" class="icon-btn icon-btn-xs" data-tip="关闭|Esc" aria-label="关闭查找">
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3 3 6 6M9 3 3 9"/></svg>
+            </button>
+          </div>
+          <div id="replaceRow" class="find-row replace-row hidden">
+            <span class="find-spacer"></span>
+            <input id="replaceInput" class="find-input" type="text" placeholder="替换为…" autocomplete="off" spellcheck="false" />
+            <button id="btnReplaceOne" class="btn btn-xs btn-subtle">替换</button>
+            <button id="btnReplaceAll" class="btn btn-xs btn-tinted">全部替换</button>
+          </div>
+        </div>
+
+        <!-- Context-Aware LaTeX Autocomplete Popup (\cite, \ref, \begin, commands, figures) -->
+        <div id="acPopup" class="ac-popup hidden" role="listbox"></div>
+
+        <!-- Frosted Apple-Style Floating Paragraph Translation Card -->
+        <div id="paraTransCard" class="para-trans-card hidden">
+          <div class="para-trans-head">
+            <div class="para-trans-meta">
+              <span class="para-trans-title">段落翻译</span>
+              <span id="paraTransBadges" class="para-trans-badges"></span>
+            </div>
+            <div class="para-trans-controls">
+              <select id="paraTransLang" class="select-apple select-mini" data-tip="切换该段目标语言">
+                <option value="auto">自动互译</option>
+                <option value="zh">译为中文</option>
+                <option value="en">译为英文</option>
+              </select>
+              <button id="btnRetranslatePara" class="icon-btn icon-btn-xs" data-tip="忽略缓存重新翻译此段" aria-label="重译">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M13 8a5 5 0 1 1-1.4-3.5L13 6"/>
+                  <path d="M13 2.8V6H9.8"/>
+                </svg>
+              </button>
+              <button id="btnCloseParaTrans" class="icon-btn icon-btn-xs" data-tip="关闭|Esc" aria-label="关闭">
+                <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+              </button>
+            </div>
+          </div>
+          <div id="paraTransNote" class="para-trans-note hidden"></div>
+          <div id="paraTransResult" class="para-trans-body"></div>
+          <details class="para-trans-orig-wrap">
+            <summary>查看原文 LaTeX</summary>
+            <pre id="paraTransOrig" class="para-trans-orig"></pre>
+          </details>
+          <div class="para-trans-actions">
+            <div id="paraTransHint" class="para-trans-hint">按住 <code>⌥+点击</code> 编辑器或 PDF 任意段落即可翻译</div>
+            <div class="para-trans-btns">
+              <button id="btnCopyParaTrans" class="icon-btn icon-btn-sm" data-tip="复制译文到剪贴板" aria-label="复制译文">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="5.5" y="5.5" width="7.5" height="8" rx="1.4"/>
+                  <path d="M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H4.4A1.4 1.4 0 0 0 3 3.9v5.7A1.4 1.4 0 0 0 4.4 11h1.1"/>
+                </svg>
+              </button>
+              <button id="btnReplaceParaTrans" class="icon-btn icon-btn-sm icon-btn-primary" data-tip="用译文替换编辑器选中段" aria-label="替换选中段">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3.2 8.5 6.5 11.8 13 4.8"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Bottom Drawer -->
+      <div class="bottom-drawer" id="bottomDrawer">
+        <div class="drawer-tabs">
+          <button class="drawer-tab active" data-tab="diagnostics">
+            诊断 <span id="diagCountBadge" class="pill-count">0</span>
+          </button>
+          <button class="drawer-tab" data-tab="texlog">
+            编译日志 <span id="logCountBadge" class="pill-count">0</span>
+          </button>
+          <button class="drawer-tab" data-tab="translations">
+            译文记录 <span id="transHistBadge" class="pill-count">0</span>
+          </button>
+          <div class="drawer-spacer"></div>
+          <button id="btnAiDiagnose" class="icon-btn icon-btn-xs" data-tip="AI 深度编译排错" aria-label="AI 排错">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="8" r="5.5"/>
+              <path d="M8 5.2v3.2M8 10.7h.01"/>
+            </svg>
+          </button>
+          <button id="btnToggleDrawer" class="icon-btn icon-btn-xs" data-tip="折叠 / 展开底部面板" aria-label="折叠底部面板">
+            <svg class="drawer-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+          </button>
+        </div>
+
+        <div class="drawer-body">
+          <div id="tab-diagnostics" class="drawer-panel active"></div>
+          <div id="tab-texlog" class="drawer-panel"></div>
+          <div id="tab-translations" class="drawer-panel">
+            <div class="muted-hint">按住 <code>⌥+点击</code> 编辑器或 PDF 中的任意段落（或按 <code>⌥T</code>），即可自动选中该段并记录译文。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Draggable Pane Resizer -->
+    <div id="paneResizer" class="pane-resizer" title="拖拽调整编辑区与 PDF 宽度"></div>
+
+    <!-- Right Pane: Full-Width Crisp Single PDF Studio Preview -->
+    <section class="preview-pane" id="previewPane">
+      <div class="pane-header">
+        <div class="pane-header-left">
+          <div class="segmented segmented-icons" id="previewModeGroup">
+            <button class="seg-btn seg-icon active" data-mode="rendered" data-tip="高清分页预览（支持双击跳源码与 ⌥+点击译段）" aria-label="高清分页">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2.5" y="2.2" width="11" height="5" rx="1.2"/>
+                <rect x="2.5" y="8.8" width="11" height="5" rx="1.2"/>
+              </svg>
+            </button>
+            <button class="seg-btn seg-icon" data-mode="native" data-tip="原生 PDF 阅读器视图" aria-label="原生 PDF">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 2h5.5L13 5.5V13.3a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V2.8A.8.8 0 0 1 4 2Z"/>
+                <path d="M9.5 2v3.5H13"/>
+              </svg>
+            </button>
+          </div>
+          <span id="pdfColMeta" class="col-meta">—</span>
+        </div>
+        <div class="pane-header-right">
+          <div class="zoom-group">
+            <button id="btnZoomOut" class="icon-btn icon-btn-xs" data-tip="缩小页面" aria-label="缩小">
+              <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="7" x2="11" y2="7"/></svg>
+            </button>
+            <span id="zoomLabel" class="zoom-label">100%</span>
+            <button id="btnZoomIn" class="icon-btn icon-btn-xs" data-tip="放大页面" aria-label="放大">
+              <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="7" y1="3" x2="7" y2="11"/><line x1="3" y1="7" x2="11" y2="7"/></svg>
+            </button>
+          </div>
+          <button id="btnExportZip" class="icon-btn icon-btn-sm" data-tip="导出投稿 / arXiv 干净源码包 (.zip)" aria-label="导出投稿源码包">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2.5" y="3" width="11" height="10" rx="1.8"/>
+              <path d="M2.5 6.2h11M6.4 9.5h3.2"/>
+            </svg>
+          </button>
+          <button id="btnExportPdf" class="icon-btn icon-btn-sm" data-tip="在文件管理器中显示 PDF" aria-label="导出 PDF">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 2.5v7M5.2 5.3 8 2.5l2.8 2.8M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Subtle Build Status Strip -->
+      <div id="buildRibbon" class="build-ribbon">
+        <span>按 ⌘B 编译 · 双击 PDF 定位源码 · ⌥+点击段落翻译</span>
+      </div>
+
+      <!-- Single Full-Width PDF Canvas -->
+      <div id="previewStage" class="preview-stage">
+        <div class="pdf-col" id="colSource">
+          <div id="srcPages" class="pdf-scroll-area">
+            <div class="empty-state">
+              <svg class="empty-svg" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M11 6h12l8 8v20a2 2 0 0 1-2 2H11a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/>
+                <path d="M23 6v8h8M14 21h12M14 26h9"/>
+              </svg>
+              <div class="empty-title">准备编译 PDF</div>
+              <div class="empty-sub">按 ⌘B 编译当前文档，支持 SyncTeX 双向跳转与 ⌥+点击段落翻译</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Global Apple Floating Hover Tooltip -->
+  <div id="appleTooltip" class="apple-tooltip hidden" role="tooltip"></div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Modal 1: BYOK LLM API Settings (Multi-Provider + Keychain + Connectivity Test) -->
+  <div id="modalApi" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>模型 API 绑定（BYOK）</h3>
+        <button class="modal-close" data-close="modalApi" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">绑定你自己的大模型 API 或本地 Ollama，每个服务商独立记忆配置，API Key 优先使用系统级加密（macOS 钥匙串 / Windows DPAPI）保存在本机，绝不上传至任何第三方服务器。</p>
+        <div class="form-grid">
+          <label>服务提供商
+            <select id="llmProvider">
+              <option value="demo">离线学术演示（免 Key）</option>
+              <option value="deepseek">DeepSeek (deepseek-chat)</option>
+              <option value="siliconflow">硅基流动 SiliconFlow (Qwen2.5)</option>
+              <option value="gemini">Google Gemini (gemini-2.5-flash)</option>
+              <option value="openai">OpenAI (gpt-4o-mini)</option>
+              <option value="claude">Anthropic Claude (claude-3-5-sonnet)</option>
+              <option value="openrouter">OpenRouter (多模型聚合)</option>
+              <option value="ollama">Ollama 本地模型（完全离线）</option>
+              <option value="custom">自定义 OpenAI 兼容接口</option>
+            </select>
+          </label>
+          <label>模型名称（留空使用默认）
+            <input id="llmModel" type="text" placeholder="deepseek-chat" />
+          </label>
+          <label>API Base URL（留空使用官方默认）
+            <input id="llmBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" />
+          </label>
+          <div id="apiKeyRow" class="form-field">
+            <div class="field-label-row">
+              <span>API Key</span>
+              <span id="apiKeyStatusBadge" class="badge badge-muted">未配置</span>
+              <button id="btnClearApiKey" type="button" class="link-btn hidden">清除已存 Key</button>
+            </div>
+            <input id="llmApiKey" type="password" placeholder="sk-... 或 AIza..." autocomplete="off" />
+          </div>
+          <label>默认段落翻译方向
+            <select id="targetLangSelect">
+              <option value="auto">自动互译（英文→中文 / 中文→英文）</option>
+              <option value="zh">强制译为简体中文</option>
+              <option value="en">强制译为学术英文</option>
+            </select>
+          </label>
+        </div>
+        <div id="apiTestResult" class="test-result hidden"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button id="btnTestApi" class="btn btn-tinted">测试连接</button>
+        <div class="modal-footer-right">
+          <button class="btn btn-subtle" data-close="modalApi">取消</button>
+          <button id="btnSaveApi" class="btn btn-primary">保存配置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: GitHub Account Login, Auto-Create Sync Repo, Cloud Library & Snapshots -->
+  <div id="modalSync" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h3>GitHub 登录与云端同步</h3>
+        <button class="modal-close" data-close="modalSync" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <!-- Top GitHub Account Card -->
+        <div class="gh-account-card">
+          <!-- Signed-Out View -->
+          <div id="ghSignedOutBox">
+            <div class="gh-account-row">
+              <div class="gh-account-intro">
+                <div class="gh-mark">
+                  <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M10 2.2a7.8 7.8 0 0 0-2.47 15.2c.39.07.53-.17.53-.38 0-.18-.01-.79-.01-1.44-2.16.47-2.62-.92-2.62-.92-.35-.9-.86-1.14-.86-1.14-.71-.48.05-.47.05-.47.78.06 1.2.8 1.2.8.69 1.2 1.82.85 2.27.65.07-.5.27-.85.49-1.05-1.72-.2-3.54-.86-3.54-3.83 0-.85.3-1.54.8-2.08-.08-.2-.35-.98.08-2.05 0 0 .65-.21 2.14.8a7.4 7.4 0 0 1 3.9 0c1.49-1.01 2.14-.8 2.14-.8.43 1.07.16 1.85.08 2.05.5.54.8 1.23.8 2.08 0 2.98-1.82 3.63-3.55 3.82.28.24.53.72.53 1.45 0 1.05-.01 1.89-.01 2.15 0 .21.14.45.54.38A7.8 7.8 0 0 0 10 2.2Z"/></svg>
+                </div>
+                <div>
+                  <div class="gh-account-title">使用 GitHub 账号同步论文</div>
+                  <div class="gh-account-sub">登录后可一键为每篇论文自动创建私有同步仓库，并在 Mac 与 Windows 间免密拉取；凭据仅加密保存在本机钥匙串 / DPAPI。</div>
+                </div>
+              </div>
+              <div class="gh-login-btns">
+                <button id="btnGhWebLogin" type="button" class="btn btn-primary">GitHub 一键登录</button>
+                <button id="btnGhCliLogin" type="button" class="btn btn-tinted hidden">本机 gh 一键登录</button>
+              </div>
+            </div>
+
+            <!-- Live Browser Redirect Waiting Bar (Zero Device Code!) -->
+            <div id="ghWebWaitBox" class="gh-device-box hidden">
+              <div class="gh-web-wait-row">
+                <svg class="spin gh-wait-spin" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M9 2.5a6.5 6.5 0 1 1-5.6 3.2"/>
+                </svg>
+                <span id="ghWebWaitStatus" class="gh-device-label">已在浏览器打开 GitHub 授权页，点击 Authorize 后将自动登录…</span>
+              </div>
+              <div class="gh-device-actions">
+                <button id="btnGhReopenAuth" type="button" class="btn btn-xs btn-tinted">重新打开授权页</button>
+                <button id="btnGhCancelWebAuth" type="button" class="btn btn-xs btn-subtle">取消</button>
+              </div>
+            </div>
+
+            <!-- Optional One-Time OAuth Relay Config (hidden when maintainer embeds defaults) -->
+            <div id="ghOAuthConfigBox" class="gh-clientid-box hidden">
+              <div class="gh-clientid-tip">
+                <span>首次自部署无设备码登录需配置 GitHub OAuth App <code>Client ID</code> 与免费中转 Worker 地址（见 <code>deploy/github-oauth-worker</code>）：</span>
+                <button id="btnOpenGhDevSettings" type="button" class="link-btn-accent">创建 OAuth App →</button>
+              </div>
+              <div class="gh-config-grid">
+                <input id="ghClientIdInput" type="text" placeholder="GitHub Client ID（如 Ov23li...）" />
+                <input id="ghProxyUrlInput" type="text" placeholder="Worker 地址（如 https://hachimitex-github-oauth.xxx.workers.dev）" />
+              </div>
+              <div class="gh-device-actions">
+                <button id="btnGhSaveWebConfig" type="button" class="btn btn-xs btn-primary">保存并一键登录</button>
+              </div>
+            </div>
+
+            <!-- Zero-Deploy PAT Fallback -->
+            <details class="gh-alt-details">
+              <summary>或使用 GitHub Token（PAT）免部署直接登录</summary>
+              <div class="gh-alt-body">
+                <div class="gh-alt-hint">
+                  <span>点击右侧链接自动勾选 <code>repo</code> 与 <code>read:user</code> 权限，生成后粘贴即可：</span>
+                  <button id="btnOpenGhTokenPage" type="button" class="link-btn-accent">前往 GitHub 生成 Token →</button>
+                </div>
+                <div class="input-with-btn">
+                  <input id="ghPatInput" type="password" placeholder="ghp_... 或 github_pat_..." autocomplete="off" />
+                  <button id="btnGhPatLogin" type="button" class="btn btn-primary">登录 GitHub</button>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <!-- Signed-In Profile Bar -->
+          <div id="ghSignedInBox" class="gh-signed-in hidden">
+            <div class="gh-profile-left">
+              <img id="ghAvatarImg" class="gh-avatar hidden" alt="GitHub Avatar" />
+              <div id="ghAvatarFallback" class="gh-avatar-fallback">G</div>
+              <div>
+                <div class="gh-profile-name-row">
+                  <strong id="ghUserName">—</strong>
+                  <span id="ghUserLogin" class="gh-login-handle">@user</span>
+                  <span id="ghStorageBadge" class="badge badge-ok">钥匙串已加密</span>
+                </div>
+                <div class="gh-account-sub">已连接 GitHub，Push / Pull 与克隆私有仓库均自动免密鉴权，绝不写入 .git 明文。</div>
+              </div>
+            </div>
+            <button id="btnGhLogout" type="button" class="btn btn-xs btn-subtle">退出登录</button>
+          </div>
+        </div>
+
+        <div class="sync-grid">
+          <div class="sync-col">
+            <div class="sync-panel-head">
+              <div class="segmented" id="syncSubTabs">
+                <button class="seg-btn active" data-synctab="project">当前项目同步</button>
+                <button class="seg-btn" data-synctab="cloud">云端论文库</button>
+              </div>
+              <span id="gitBranchBadge" class="badge badge-muted">未初始化</span>
+            </div>
+
+            <!-- Sub-tab 1: Current Project Sync -->
+            <div id="syncTab-project">
+              <div id="gitRepoSummary" class="info-box" style="margin-top:0;margin-bottom:11px;">正在检测当前项目 Git 状态…</div>
+
+              <!-- One-Click Auto-Create Private GitHub Repo Card -->
+              <div id="ghAutoCreateCard" class="gh-autocreate-card hidden">
+                <div class="gh-autocreate-title">一键自动创建 GitHub 同步仓库</div>
+                <div class="gh-autocreate-desc">自动初始化 Git、生成 LaTeX <code>.gitignore</code>、创建专属私有仓库并完成首次推送。</div>
+                <div class="form-grid" style="margin-top:8px;">
+                  <label>仓库名称
+                    <input id="ghNewRepoName" type="text" placeholder="hachimitex-my-paper" />
+                  </label>
+                </div>
+                <div class="gh-autocreate-footer">
+                  <label class="bib-opt-check">
+                    <input type="checkbox" id="chkGhPrivate" checked />
+                    <span>设为私有仓库（仅自己可见，推荐）</span>
+                  </label>
+                  <button id="btnGhAutoCreate" type="button" class="btn btn-primary">自动建库并同步</button>
+                </div>
+              </div>
+
+              <div class="sync-auto-toggles">
+                <label class="apple-switch">
+                  <input type="checkbox" id="chkAutoSyncCompile" checked />
+                  <span class="switch-track"></span>
+                  <span class="switch-label">编译成功自动后台同步到 GitHub</span>
+                </label>
+                <label class="apple-switch">
+                  <input type="checkbox" id="chkAutoPullOpen" checked />
+                  <span class="switch-track"></span>
+                  <span class="switch-label">打开 / 切换项目时自动拉取云端更新</span>
+                </label>
+              </div>
+
+              <div class="form-grid">
+                <label>提交说明（Commit Message）
+                  <input id="gitCommitMsg" type="text" placeholder="例如：修改引言并补充实验表格" />
+                </label>
+              </div>
+              <div class="btn-row">
+                <button id="btnGitPush" class="btn btn-primary">提交并推送 (Push)</button>
+                <button id="btnGitPull" class="btn btn-tinted">拉取更新 (Pull)</button>
+              </div>
+
+              <details class="gh-alt-details" style="margin-top:12px;">
+                <summary>高级：手动绑定自定义 Git（Gitee / Overleaf Git / SSH）</summary>
+                <div class="gh-alt-body">
+                  <div class="input-with-btn">
+                    <input id="gitRemoteUrl" type="text" placeholder="https://github.com/you/paper.git" />
+                    <button id="btnGitBind" type="button" class="btn btn-subtle">初始化 / 绑定</button>
+                  </div>
+                </div>
+              </details>
+
+              <div id="syncStatusBox" class="info-box">提示：登录 GitHub 后可一键建库同步；切换 Mac / Windows 时在「云端论文库」即可一键克隆打开。</div>
+            </div>
+
+            <!-- Sub-tab 2: Cloud Paper Library (Cross-Device Clone) -->
+            <div id="syncTab-cloud" class="hidden">
+              <div class="gh-cloud-toolbar">
+                <input id="ghRepoFilter" type="text" placeholder="筛选云端仓库名称或备注…" />
+                <label class="bib-opt-check" style="white-space:nowrap;">
+                  <input type="checkbox" id="chkGhOnlyHachi" checked />
+                  <span>仅 Hachimitex</span>
+                </label>
+                <button id="btnRefreshGhRepos" type="button" class="icon-btn icon-btn-sm" data-tip="刷新 GitHub 仓库列表" aria-label="刷新仓库">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M13 8a5 5 0 1 1-1.4-3.5L13 6"/>
+                    <path d="M13 2.8V6H9.8"/>
+                  </svg>
+                </button>
+              </div>
+              <div id="ghCloudReposList" class="gh-repo-list">
+                <div class="muted-hint">登录 GitHub 后，这里会列出你在 Mac / Windows 上同步的所有论文仓库。</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sync-col">
+            <div class="section-header" style="padding:0 0 8px 0;">
+              <h4 style="margin:0;">本地历史快照</h4>
+              <button id="btnCreateSnap" class="btn btn-xs btn-subtle">创建快照</button>
+            </div>
+            <div id="snapshotList" class="snapshot-list"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-subtle" data-close="modalSync">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: New Project from Template -->
+  <div id="modalNewProj" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>从学术模板新建项目</h3>
+        <button class="modal-close" data-close="modalNewProj" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <label>项目名称
+            <input id="newProjName" type="text" placeholder="例如：ICML2027_Paper" />
+          </label>
+          <label>选择模板
+            <select id="newProjTemplate"></select>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-subtle" data-close="modalNewProj">取消</button>
+        <button id="btnConfirmNewProj" class="btn btn-primary">创建项目</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 4: AI Result (Polish / Deep Error Diagnosis) -->
+  <div id="modalAiResult" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3 id="aiModalTitle">AI 学术助手</h3>
+        <button class="modal-close" data-close="modalAiResult" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="aiModalBody"></div>
+      <div class="modal-footer">
+        <button class="btn btn-subtle" data-close="modalAiResult">关闭</button>
+        <button id="btnApplyAi" class="btn btn-primary hidden">应用修改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 5: Paper Search & Auto-BibTeX Adder -->
+  <div id="modalBibSearch" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <div class="bib-modal-title-row">
+          <h3>文献检索与 BibTeX</h3>
+          <div class="segmented" id="bibModalTabs">
+            <button class="seg-btn active" data-bibtab="search">在线搜索</button>
+            <button class="seg-btn" data-bibtab="library">已有文献 (<span id="bibLibCount">0</span>)</button>
+          </div>
+        </div>
+        <button class="modal-close" data-close="modalBibSearch" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="bibTab-search">
+          <div class="bib-search-bar">
+            <input id="bibSearchInput" type="text" placeholder="搜索论文标题、作者、DOI (10.xxxx/...) 或 arXiv ID (1706.03762)" />
+            <select id="bibSourceSelect" class="select-apple" title="检索数据库">
+              <option value="all">全部来源</option>
+              <option value="dblp">DBLP（顶会）</option>
+              <option value="crossref">Crossref（期刊/DOI）</option>
+              <option value="arxiv">arXiv（预印本）</option>
+              <option value="s2">Semantic Scholar</option>
+            </select>
+            <button id="btnRunBibSearch" class="btn btn-primary">搜索</button>
+          </div>
+          <div class="bib-options-row">
+            <label class="bib-opt-inline">目标文件
+              <select id="bibTargetFile" class="select-apple select-mini"></select>
+            </label>
+            <label class="bib-opt-check">
+              <input type="checkbox" id="chkInsertCite" checked />
+              <span>插入 <code>\cite{key}</code></span>
+            </label>
+            <label class="bib-opt-check">
+              <input type="checkbox" id="chkWireBib" checked />
+              <span>自动补全 <code>\bibliography</code></span>
+            </label>
+          </div>
+          <div id="bibSearchStatus" class="bib-status-bar muted-hint">支持直接粘贴 DOI、arXiv 链接或标题关键词，一键写入 .bib 并插入引用。</div>
+          <div id="bibResultsList" class="bib-results-list"></div>
+        </div>
+
+        <div id="bibTab-library" class="hidden">
+          <div class="bib-search-bar" style="margin-bottom:10px;">
+            <input id="bibLibFilter" type="text" placeholder="按 cite key、标题、作者或年份筛选已有文献…" />
+            <button id="btnOpenBibFile" class="btn btn-subtle">打开 .bib</button>
+          </div>
+          <div id="bibLibraryList" class="bib-results-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-subtle" data-close="modalBibSearch">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 6: Clean Submission / arXiv Source Archive Exporter (.zip) -->
+  <div id="modalExportZip" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>导出投稿 / arXiv 干净源码包</h3>
+        <button class="modal-close" data-close="modalExportZip" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">一键生成符合 arXiv / IEEE / 期刊投稿要求的干净 <code>.zip</code> 源码压缩包：自动过滤 <code>.aux</code>、<code>.log</code>、<code>.synctex.gz</code>、<code>.git</code> 与临时 PDF，完整保留 <code>.tex</code>、<code>.cls</code>、<code>.sty</code>、<code>.bib</code> 与所有插图，不会修改你的原始项目文件。</p>
+        <div class="form-grid" style="gap:10px;">
+          <label class="bib-opt-check">
+            <input type="checkbox" id="chkExportStripComments" checked />
+            <span>自动剥离 <code>.tex</code> 中的 <code>%</code> 注释（推荐，防个人/审稿备注泄露；自动保留 <code>\%</code> 与代码块）</span>
+          </label>
+          <label class="bib-opt-check">
+            <input type="checkbox" id="chkExportIncludeBbl" checked />
+            <span>附带最近一次编译生成的 <code>.bbl</code> 文献文件（arXiv 投稿必需）</span>
+          </label>
+          <label class="bib-opt-check">
+            <input type="checkbox" id="chkExportReveal" checked />
+            <span>打包完成后在访达 / 文件管理器中显示</span>
+          </label>
+        </div>
+        <div id="exportZipResult" class="test-result hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-subtle" data-close="modalExportZip">关闭</button>
+        <button id="btnConfirmExportZip" class="btn btn-primary">一键打包 .zip</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 7: Unified Apple Preferences / Settings & Commands (⌘,) -->
+  <div id="modalSettings" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <div class="bib-modal-title-row">
+          <h3>偏好设置</h3>
+          <div class="segmented" id="settingsTabs">
+            <button class="seg-btn active" data-settab="editor">编辑器</button>
+            <button class="seg-btn" data-settab="workflow">编译与同步</button>
+            <button class="seg-btn" data-settab="commands">快捷键与指令</button>
+          </div>
+        </div>
+        <button class="modal-close" data-close="modalSettings" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <!-- Tab 1: Editor Preferences -->
+        <div id="setTab-editor" class="settings-panel">
+          <div class="settings-group">
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">编辑器字号</div>
+                <div class="setting-sub">同步调整代码区与行号栏大小</div>
+              </div>
+              <div class="setting-control">
+                <select id="prefFontSize" class="select-apple">
+                  <option value="12">12 px（紧凑）</option>
+                  <option value="13" selected>13 px（默认）</option>
+                  <option value="14">14 px（舒适）</option>
+                  <option value="15">15 px（大字）</option>
+                  <option value="16">16 px（演示）</option>
+                </select>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Tab 缩进宽度</div>
+                <div class="setting-sub">按 Tab 键插入的空格数量</div>
+              </div>
+              <div class="setting-control">
+                <select id="prefTabSize" class="select-apple">
+                  <option value="2" selected>2 个空格</option>
+                  <option value="4">4 个空格</option>
+                </select>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">LaTeX / BibTeX 语法高亮</div>
+                <div class="setting-sub">对命令、公式、注释与引用自动分色</div>
+              </div>
+              <label class="apple-switch">
+                <input type="checkbox" id="prefSyntaxHighlight" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">智能输入补全弹窗</div>
+                <div class="setting-sub">输入 <code>\</code>、<code>\cite{</code>、<code>\ref{</code>、<code>\begin{</code> 时自动提示</div>
+              </div>
+              <label class="apple-switch">
+                <input type="checkbox" id="prefAutocomplete" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">界面外观主题</div>
+                <div class="setting-sub">Apple 极简浅色或深色模式</div>
+              </div>
+              <div class="segmented" id="prefThemeGroup">
+                <button class="seg-btn active" data-theme="light">浅色</button>
+                <button class="seg-btn" data-theme="dark">深色</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Compiler & Sync Preferences -->
+        <div id="setTab-workflow" class="settings-panel hidden">
+          <div class="settings-group">
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">默认 TeX 编译引擎</div>
+                <div class="setting-sub">「自动」模式下含中文自动选 XeLaTeX，纯英文优先 pdfLaTeX</div>
+              </div>
+              <select id="prefEngine" class="select-apple">
+                <option value="auto">自动识别</option>
+                <option value="xelatex">XeLaTeX</option>
+                <option value="pdflatex">pdfLaTeX</option>
+                <option value="lualatex">LuaLaTeX</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">编译时自动补全缺失宏包</div>
+                <div class="setting-sub">自动分析用到的命令并注入缺失的 <code>\usepackage</code></div>
+              </div>
+              <label class="apple-switch">
+                <input type="checkbox" id="prefAutoPkg" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">默认段落翻译方向</div>
+                <div class="setting-sub">按 <code>⌥+点击</code> 或 <code>⌥T</code> 翻译段落时的默认目标语言</div>
+              </div>
+              <select id="prefTargetLang" class="select-apple">
+                <option value="auto">自动中英互译</option>
+                <option value="zh">强制译为简体中文</option>
+                <option value="en">强制译为学术英文</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">编译成功后台自动同步到 GitHub</div>
+                <div class="setting-sub">按 <code>⌘B</code> 编译出 PDF 后静默提交并推送（仅对已绑定 Git 的项目生效）</div>
+              </div>
+              <label class="apple-switch">
+                <input type="checkbox" id="prefAutoSyncCompile" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">打开 / 切换项目时自动拉取更新</div>
+                <div class="setting-sub">跨 Mac / Windows 切换时自动留快照并 Pull 最新内容</div>
+              </div>
+              <label class="apple-switch">
+                <input type="checkbox" id="prefAutoPullOpen" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="btn-row" style="margin-top:12px;">
+            <button id="btnSettingsOpenApi" type="button" class="btn btn-tinted">配置大模型 API（BYOK）</button>
+            <button id="btnSettingsOpenGit" type="button" class="btn btn-subtle">管理 GitHub 账号与云端库</button>
+          </div>
+        </div>
+
+        <!-- Tab 3: Shortcuts & Executable Commands -->
+        <div id="setTab-commands" class="settings-panel hidden">
+          <p class="modal-desc" style="margin-bottom:10px;">以下为 Hachimitex 的全部核心指令与快捷键，点击右侧「执行」可直接运行。</p>
+          <div id="settingsCommandList" class="ref-cmd-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close="modalSettings">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 8: Interactive Help & LaTeX Reference Manual (Symbols / Syntax / Packages / Troubleshooting) -->
+  <div id="modalHelp" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <div class="bib-modal-title-row">
+          <h3>帮助与 LaTeX 速查手册</h3>
+          <div class="segmented" id="helpTabs">
+            <button class="seg-btn active" data-helptab="guide">上手与指令</button>
+            <button class="seg-btn" data-helptab="symbols">数学符号</button>
+            <button class="seg-btn" data-helptab="syntax">语法模板</button>
+            <button class="seg-btn" data-helptab="packages">常用宏包</button>
+            <button class="seg-btn" data-helptab="errors">报错排错</button>
+          </div>
+        </div>
+        <button class="modal-close" data-close="modalHelp" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="bib-search-bar" style="margin-bottom:12px;">
+          <input id="helpSearchInput" type="text" placeholder="搜索符号（如 积分 / alpha / 属于）、语法（三线表 / 矩阵）、宏包（booktabs / hyperref）或报错…" />
+        </div>
+        <div id="helpTabBody" class="help-tab-body"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <span class="muted-hint" style="padding:0;">提示：点击任意「符号」或「语法模板」可直接插入当前光标处；点击「写入导言区」可直接添加宏包。</span>
+        <button class="btn btn-subtle" data-close="modalHelp">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/reference.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

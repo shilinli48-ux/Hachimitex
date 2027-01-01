@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hachimitex — 本地优先的 AI 原生 LaTeX 论文工作台</title>
+  <meta name="description" content="Hachimitex 是一款本地优先、Apple 极简设计的跨平台（macOS / Windows）LaTeX 桌面编译工作台：支持双向跳转、AST 保护段落翻译、文献检索、截图粘贴插图与 GitHub 自动同步。" />
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <style>
+    :root {
+      --bg: #fbfbfd;
+      --surface: #ffffff;
+      --surface-2: #f5f5f7;
+      --border: rgba(0, 0, 0, 0.08);
+      --border-strong: rgba(0, 0, 0, 0.14);
+      --text: #1d1d1f;
+      --text-dim: #515154;
+      --text-muted: #86868b;
+      --primary: #007aff;
+      --primary-hover: #0066d6;
+      --accent-soft: rgba(0, 122, 255, 0.10);
+      --nav-bg: rgba(251, 251, 253, 0.80);
+      --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.05);
+      --shadow-lg: 0 24px 68px rgba(0, 0, 0, 0.10), 0 2px 8px rgba(0, 0, 0, 0.04);
+      --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0f0f11;
+        --surface: #18181b;
+        --surface-2: #222226;
+        --border: rgba(255, 255, 255, 0.09);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --text: #f5f5f7;
+        --text-dim: #b4b4ba;
+        --text-muted: #8e8e93;
+        --primary: #0a84ff;
+        --primary-hover: #3399ff;
+        --accent-soft: rgba(10, 132, 255, 0.16);
+        --nav-bg: rgba(15, 15, 17, 0.80);
+        --shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.45);
+        --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.55);
+      }
+    }
+    :root[data-theme="dark"] {
+      --bg: #0f0f11;
+      --surface: #18181b;
+      --surface-2: #222226;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f5f5f7;
+      --text-dim: #b4b4ba;
+      --text-muted: #8e8e93;
+      --primary: #0a84ff;
+      --primary-hover: #3399ff;
+      --accent-soft: rgba(10, 132, 255, 0.16);
+      --nav-bg: rgba(15, 15, 17, 0.80);
+      --shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.45);
+      --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.55);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-ui);
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.6;
+    }
+
+    /* Sticky Frosted Navbar */
+    .nav {
+      position: sticky; top: 0; z-index: 50;
+      height: 56px;
+      background: var(--nav-bg);
+      backdrop-filter: saturate(180%) blur(20px);
+      -webkit-backdrop-filter: saturate(180%) blur(20px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      max-width: 1080px; height: 100%; margin: 0 auto; padding: 0 24px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .nav-brand {
+      display: inline-flex; align-items: center; gap: 9px;
+      text-decoration: none; color: var(--text); font-weight: 600; font-size: 15px; letter-spacing: -0.02em;
+    }
+    .nav-logo {
+      width: 26px; height: 26px; border-radius: 7px;
+      border: 1px solid var(--border); object-fit: cover; display: block;
+    }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 13px; }
+    .nav-links a {
+      color: var(--text-dim); text-decoration: none; transition: color 0.14s ease;
+    }
+    .nav-links a:hover { color: var(--text); }
+    .theme-toggle {
+      width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border);
+      background: transparent; color: var(--text-dim); display: inline-grid; place-items: center; cursor: pointer;
+    }
+    .theme-toggle:hover { background: var(--surface-2); color: var(--text); }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .invert-in-dark { filter: invert(0.92); }
+    }
+    :root[data-theme="dark"] .invert-in-dark { filter: invert(0.92); }
+
+    /* Container */
+    .container { max-width: 1060px; margin: 0 auto; padding: 0 24px; }
+
+    /* Hero */
+    .hero { padding: 72px 0 44px; text-align: center; }
+    .hero-icon {
+      width: 92px; height: 92px; margin: 0 auto 20px; display: block;
+      border-radius: 22px; border: 1px solid var(--border);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.11);
+    }
+    .version-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 4px 12px; border-radius: 99px;
+      background: var(--surface); border: 1px solid var(--border);
+      font-size: 12px; font-weight: 500; color: var(--text-dim);
+      margin-bottom: 18px; box-shadow: var(--shadow-sm);
+    }
+    .version-dot { width: 7px; height: 7px; border-radius: 50%; background: #34c759; }
+    .hero h1 {
+      margin: 0 auto 14px; max-width: 720px;
+      font-size: clamp(32px, 5vw, 52px); font-weight: 700;
+      letter-spacing: -0.035em; line-height: 1.12;
+    }
+    .hero-sub {
+      margin: 0 auto 30px; max-width: 620px;
+      font-size: 16.5px; color: var(--text-dim); line-height: 1.65;
+    }
+    .dl-actions {
+      display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px;
+      margin-bottom: 14px;
+    }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      border-radius: 99px; padding: 12px 24px;
+      font-size: 14.5px; font-weight: 600; text-decoration: none; cursor: pointer;
+      border: 1px solid transparent; transition: transform 0.1s ease, background 0.15s ease, box-shadow 0.15s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: var(--text); color: var(--bg);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+    }
+    .btn-primary:hover { opacity: 0.90; }
+    .btn-secondary {
+      background: var(--surface); color: var(--text); border-color: var(--border-strong);
+      box-shadow: var(--shadow-sm);
+    }
+    .btn-secondary:hover { background: var(--surface-2); }
+    .btn svg { width: 17px; height: 17px; flex-shrink: 0; }
+    .dl-meta {
+      font-size: 12.5px; color: var(--text-muted);
+      display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap;
+    }
+    .dl-meta a { color: var(--primary); text-decoration: none; }
+    .dl-meta a:hover { text-decoration: underline; }
+    .build-banner {
+      display: none; margin: 14px auto 0; max-width: 560px;
+      padding: 8px 14px; border-radius: 10px; font-size: 12.5px;
+      background: var(--accent-soft); color: var(--primary);
+    }
+
+    /* Interactive App Window Mockup */
+    .preview-wrap { padding: 24px 0 64px; }
+    .app-frame {
+      background: var(--surface); border: 1px solid var(--border-strong);
+      border-radius: 16px; box-shadow: var(--shadow-lg); overflow: hidden;
+    }
+    .app-bar {
+      height: 40px; padding: 0 14px; background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; color: var(--text-muted);
+    }
+    .traffic { display: flex; gap: 7px; }
+    .traffic span { width: 11px; height: 11px; border-radius: 50%; display: block; }
+    .t-r { background: #ff5f57; } .t-y { background: #febc2e; } .t-g { background: #28c840; }
+    .app-panes {
+      display: grid; grid-template-columns: 180px 1.15fr 1fr; min-height: 310px;
+    }
+    .mock-side {
+      background: var(--surface-2); border-right: 1px solid var(--border);
+      padding: 14px 12px; font-size: 12px; text-align: left;
+    }
+    .mock-side-title { font-size: 10.5px; font-weight: 600; color: var(--text-muted); margin-bottom: 8px; }
+    .mock-nav-item {
+      padding: 4px 8px; border-radius: 6px; color: var(--text-dim); margin-bottom: 2px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .mock-nav-item.active { background: var(--accent-soft); color: var(--primary); font-weight: 600; }
+    .mock-code {
+      padding: 16px 18px; border-right: 1px solid var(--border);
+      font-family: var(--font-mono); font-size: 12px; line-height: 1.7; text-align: left; overflow-x: auto;
+      white-space: pre;
+    }
+    .c-cmd { color: #0066cc; } .c-env { color: #7b3fe4; font-weight: 600; }
+    .c-math { color: #197a4b; } .c-ref { color: #b25000; } .c-cmt { color: var(--text-muted); font-style: italic; }
+    :root[data-theme="dark"] .c-cmd { color: #5ac8fa; }
+    :root[data-theme="dark"] .c-env { color: #bf5af2; }
+    :root[data-theme="dark"] .c-math { color: #30d158; }
+    :root[data-theme="dark"] .c-ref { color: #ff9f0a; }
+    .mock-pdf {
+      background: var(--surface-2); padding: 18px; display: flex; justify-content: center; align-items: flex-start;
+    }
+    .mock-paper {
+      width: 100%; max-width: 310px; background: #ffffff; color: #1d1d1f;
+      border-radius: 4px; padding: 18px 20px; text-align: left;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.10);
+      font-family: Georgia, "Times New Roman", serif;
+    }
+    .mock-paper h4 { margin: 0 0 6px; font-size: 13px; text-align: center; line-height: 1.3; }
+    .mock-paper .author { font-size: 9.5px; color: #666; text-align: center; margin-bottom: 10px; }
+    .mock-paper .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 8.5px; line-height: 1.48; }
+    .mock-paper .hl-sync {
+      background: rgba(0, 122, 255, 0.18); border: 1px solid rgba(0, 122, 255, 0.78);
+      border-radius: 3px; padding: 2px 3px; margin: -2px -3px;
+    }
+
+    /* Section Headings */
+    .section { padding: 48px 0; }
+    .section-head { text-align: center; margin-bottom: 34px; }
+    .section-head h2 { margin: 0 0 8px; font-size: 28px; letter-spacing: -0.025em; }
+    .section-head p { margin: 0; color: var(--text-dim); font-size: 14.5px; }
+
+    /* Bento Features */
+    .bento {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 22px 22px 20px;
+      box-shadow: var(--shadow-sm); transition: border-color 0.16s ease, transform 0.16s ease;
+    }
+    .card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
+    .card-icon {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: var(--surface-2); color: var(--text);
+      display: inline-grid; place-items: center; margin-bottom: 12px;
+    }
+    .card-icon svg { width: 18px; height: 18px; }
+    .card h3 { margin: 0 0 6px; font-size: 15.5px; font-weight: 600; letter-spacing: -0.015em; }
+    .card p { margin: 0; font-size: 13px; color: var(--text-dim); line-height: 1.6; }
+
+    /* Install Guide */
+    .guide-box {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 26px 28px; box-shadow: var(--shadow-sm);
+    }
+    .tabs {
+      display: inline-flex; background: var(--surface-2); padding: 3px; border-radius: 9px; gap: 2px;
+      margin-bottom: 18px;
+    }
+    .tab-btn {
+      border: none; background: transparent; color: var(--text-dim);
+      padding: 6px 16px; border-radius: 7px; font-size: 13px; font-weight: 500; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
+    .guide-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; color: var(--text-dim); }
+    .guide-list strong { color: var(--text); }
+    .cmd-line {
+      display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      margin-top: 6px; padding: 6px 10px; border-radius: 8px;
+      background: var(--surface-2); border: 1px solid var(--border);
+      font-family: var(--font-mono); font-size: 12px; color: var(--text);
+    }
+    .copy-mini {
+      border: none; border-radius: 5px; background: var(--accent-soft); color: var(--primary);
+      padding: 2px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .hidden { display: none !important; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 32px 24px 44px; text-align: center;
+      font-size: 12.5px; color: var(--text-muted);
+    }
+    footer a { color: var(--text-dim); text-decoration: none; margin: 0 10px; }
+    footer a:hover { color: var(--text); }
+
+    @media (max-width: 860px) {
+      .bento { grid-template-columns: 1fr; }
+      .app-panes { grid-template-columns: 1fr; }
+      .mock-side { display: none; }
+      .mock-code { border-right: none; border-bottom: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner">
+      <a class="nav-brand" href="#">
+        <img class="nav-logo invert-in-dark" src="/icon.png" alt="Hachimitex" />
+        <span>Hachimitex</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">核心功能</a>
+        <a href="#install">安装说明</a>
+        <a href="https://github.com/shilinli48-ux/Hachimitex/releases" target="_blank" rel="noopener">历史版本</a>
+        <a href="https://github.com/shilinli48-ux/Hachimitex" target="_blank" rel="noopener">GitHub</a>
+        <button id="btnThemeToggle" class="theme-toggle" aria-label="切换深浅主题" title="切换深浅外观">◐</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <img class="hero-icon invert-in-dark" src="/icon.png" alt="Hachimitex Icon" />
+      <div class="version-pill">
+        <span class="version-dot"></span>
+        <span id="versionLabel">最新版本 · macOS &amp; Windows 免费开源</span>
+      </div>
+      <h1>写论文，本该如此轻快。</h1>
+      <p class="hero-sub">
+        本地优先、Apple 极简设计的 AI 原生 LaTeX 桌面工作台。完整兼容顶会与中文学位模板，自带源码 ↔ PDF 双向跳转、保护公式的单段翻译、文献检索与 GitHub 自动同步。
+      </p>
+
+      <div class="dl-actions" id="dlActions">
+        <a id="btnDlPrimary" class="btn btn-primary" href="https://github.com/shilinli48-ux/Hachimitex/releases/latest/download/Hachimitex-macOS.dmg">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.2v9.6M6.2 9.4 10 13.2l3.8-3.8M3.5 15.8h13"/></svg>
+          <span id="btnDlPrimaryText">下载 macOS 版 (.dmg)</span>
+        </a>
+        <a id="btnDlSecondary" class="btn btn-secondary" href="https://github.com/shilinli48-ux/Hachimitex/releases/latest/download/Hachimitex-Windows-x64.zip">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.2v9.6M6.2 9.4 10 13.2l3.8-3.8M3.5 15.8h13"/></svg>
+          <span id="btnDlSecondaryText">下载 Windows 绿色版 (.zip)</span>
+        </a>
+      </div>
+
+      <div class="dl-meta">
+        <span id="sizeMeta">macOS 13+ (Apple Silicon) · Windows 10/11 (64位解压即用)</span>
+        <a id="linkMacZip" href="https://github.com/shilinli48-ux/Hachimitex/releases/latest/download/Hachimitex-macOS.zip">macOS 绿色 .zip</a>
+        <a href="https://github.com/shilinli48-ux/Hachimitex/releases" target="_blank" rel="noopener">查看全部发布说明 →</a>
+      </div>
+      <div id="buildBanner" class="build-banner"></div>
+    </section>
+
+    <section class="preview-wrap">
+      <div class="app-frame">
+        <div class="app-bar">
+          <div class="traffic"><span class="t-r"></span><span class="t-y"></span><span class="t-g"></span></div>
+          <span>Hachimitex — main.tex · IEEE 顶会双栏论文</span>
+          <span>⌘B 编译并同步</span>
+        </div>
+        <div class="app-panes">
+          <div class="mock-side">
+            <div class="mock-side-title">章节大纲</div>
+            <div class="mock-nav-item">Abstract</div>
+            <div class="mock-nav-item active">§ 1 Introduction</div>
+            <div class="mock-nav-item">§ 2 Architecture</div>
+            <div class="mock-nav-item">§ 3 Experiments</div>
+            <div class="mock-nav-item">§ 4 Conclusion</div>
+            <div class="mock-side-title" style="margin-top:14px;">项目文件</div>
+            <div class="mock-nav-item active">main.tex</div>
+            <div class="mock-nav-item">refs.bib</div>
+            <div class="mock-nav-item">figures/arch.png</div>
+          </div>
+          <div class="mock-code"><span class="c-cmt">% AST 自动补全缺失宏包 + 实时语法诊断</span>
+<span class="c-cmd">\section</span>{Introduction}
+<span class="c-ref">\label{sec:intro}</span>
+Writing papers in LaTeX remains standard <span class="c-ref">\cite{knuth1984}</span>.
+Given segments <span class="c-math">$\mathcal{S} = \{s_1, \dots, s_m\}$</span>,
+the incremental cost obeys <span class="c-ref">\eqref{eq:latency}</span>:
+
+<span class="c-env">\begin{equation}</span>
+  T_{\text{sync}} = \sum_{s \in \Delta\mathcal{S}} t(s)
+<span class="c-env">\end{equation}</span></div>
+          <div class="mock-pdf">
+            <div class="mock-paper">
+              <h4>Hachimitex: Local-First AI Compilation for Academic Publishing</h4>
+              <div class="author">Hachimitex Research Lab</div>
+              <div class="cols">
+                <div>
+                  <strong>I. INTRODUCTION</strong><br />
+                  <span class="hl-sync">Writing papers in LaTeX remains standard [1]. Given segments S = {s₁, ..., sₘ},</span> the incremental cost obeys (1).
+                </div>
+                <div>
+                  <strong>II. ARCHITECTURE</strong><br />
+                  Local TeX engines compile real IEEEtran and ctexart templates with instant SyncTeX jumps and protected translation.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="section-head">
+        <h2>为科研写作打磨的每一处细节</h2>
+        <p>所有源码与 API 密钥保存在你自己的电脑上，零订阅、零隐私担忧。</p>
+      </div>
+      <div class="bento">
+        <article class="card">
+          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none"/><path d="M10 2v2.4M10 15.6V18M2 10h2.4M15.6 10H18"/></svg></div>
+          <h3>高清分页预览与双向跳转</h3>
+          <p>原生 PDFKit / PyMuPDF 高清渲染，按 ⌘J 或 ⌘+点击直达 PDF 高亮位置，双击 PDF 精准跳回源码行。</p>
+        </article>
+        <article class="card">
+          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h8M7 3v2M9.5 5c-.7 3.2-2.8 6-6 7.4M5 7.5c1.1 1.8 2.6 3.3 4.5 4.3"/><path d="m11 16.5 2.8-7.2 2.8 7.2M11.9 14.3h3.8"/></svg></div>
+          <h3>按需单段翻译，绝不破公式</h3>
+          <p>按住 ⌥+点击编辑器或 PDF 任意段落自动选段翻译，AST 占位符严密保护公式与引用，支持 DeepSeek / Gemini / OpenAI / Ollama。</p>
+        </article>
+        <article class="card">
+          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5A2 2 0 0 1 6 2.5h10v14H6a2 2 0 0 0-2 2v-14Z"/><path d="M4 16.5a2 2 0 0 1 2-2h10"/></svg></div>
+          <h3>四源搜论文 + 自动补全</h3>
+          <p>⌘K 并行检索 DBLP / Crossref / arXiv / Semantic Scholar 一键加 BibTeX；编辑时实时语法高亮并自动补全 \cite、\ref 与 76+ 数学符号。</p>
+        </article>
+        <article class="card">
+          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8" r="1.2"/><path d="m3 13.5 4-4 3 3 2.5-2.5 4.5 4.5"/></svg></div>
+          <h3>截图 ⌘V 直接粘贴插图</h3>
+          <p>复制实验图后在 .tex 中按 ⌘V 或拖入图片，自动存入 figures/ 并生成规范 figure 环境，光标自动选中图注直接输入。</p>
+        </article>
+        <article class="card">
+          <div class="card-icon"><svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M10 2.2a7.8 7.8 0 0 0-2.47 15.2c.39.07.53-.17.53-.38 0-.18-.01-.79-.01-1.44-2.16.47-2.62-.92-2.62-.92-.35-.9-.86-1.14-.86-1.14-.71-.48.05-.47.05-.47.78.06 1.2.8 1.2.8.69 1.2 1.82.85 2.27.65.07-.5.27-.85.49-1.05-1.72-.2-3.54-.86-3.54-3.83 0-.85.3-1.54.8-2.08-.08-.2-.35-.98.08-2.05 0 0 .65-.21 2.14.8a7.4 7.4 0 0 1 3.9 0c1.49-1.01 2.14-.8 2.14-.8.43 1.07.16 1.85.08 2.05.5.54.8 1.23.8 2.08 0 2.98-1.82 3.63-3.55 3.82.28.24.53.72.53 1.45 0 1.05-.01 1.89-.01 2.15 0 .21.14.45.54.38A7.8 7.8 0 0 0 10 2.2Z"/></svg></div>
+          <h3>GitHub 一键登录与自动同步</h3>
+          <p>无设备码浏览器一键授权，自动创建私有同步仓库；编译成功后台静默推送，Mac 与 Windows 切换自动拉取，凭据仅存本机钥匙串 / DPAPI。</p>
+        </article>
+        <article class="card">
+          <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="2"/><path d="M3 7.5h14M8 11.5h4"/></svg></div>
+          <h3>一键导出 arXiv 干净投稿包</h3>
+          <p>自动过滤编译临时文件与 .git，可选安全剥离 .tex 中的 % 注释（保护 \% 与代码块），附带 .bbl 与全部插图直接生成投稿 .zip。</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="install">
+      <div class="section-head">
+        <h2>快速安装与运行</h2>
+        <p>本地编译需要本机已安装任意一套 TeX 发行版（MacTeX / TeX Live / MiKTeX）。</p>
+      </div>
+      <div class="guide-box">
+        <div class="tabs" id="installTabs">
+          <button class="tab-btn active" data-os="mac">macOS 安装</button>
+          <button class="tab-btn" data-os="win">Windows 绿色版</button>
+        </div>
+
+        <ol class="guide-list" id="guideMac">
+          <li><strong>下载并拖入应用程序</strong>：打开 <code>Hachimitex-macOS.dmg</code>，将 <code>Hachimitex.app</code> 拖进 <code>Applications</code> 文件夹。</li>
+          <li><strong>首次打开未签名放行</strong>：由于开源版本未购买 Apple 付费签名证书，首次双击若提示「无法验证开发者」，请前往「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行一次：
+            <div><span class="cmd-line"><code>xattr -cr /Applications/Hachimitex.app</code><button class="copy-mini" data-copy="xattr -cr /Applications/Hachimitex.app">复制</button></span></div>
+          </li>
+          <li><strong>TeX 编译器准备</strong>：如尚未安装 TeX，推荐使用 Homebrew 一行安装 MacTeX（含 XeLaTeX / SyncTeX / BibTeX）：
+            <div><span class="cmd-line"><code>brew install --cask mactex-no-gui</code><button class="copy-mini" data-copy="brew install --cask mactex-no-gui">复制</button></span></div>
+          </li>
+        </ol>
+
+        <ol class="guide-list hidden" id="guideWin">
+          <li><strong>解压即用（无需安装）</strong>：下载 <code>Hachimitex-Windows-x64.zip</code>，右键「全部解压缩」到任意不含中文特殊符号的目录，双击里面的 <code>Hachimitex.exe</code> 即可启动。</li>
+          <li><strong>已内置高清分页引擎</strong>：Windows 绿色版已打包 PyMuPDF，开箱即可享受高清分页预览与 SyncTeX 双向跳转，无需额外安装 Poppler 或 Ghostscript。</li>
+          <li><strong>TeX 编译器准备</strong>：如尚未安装 TeX，推荐安装轻量按需下载宏包的 <a href="https://miktex.org/download" target="_blank" rel="noopener">MiKTeX</a> 或完整版 <a href="https://tug.org/texlive/acquire-netinstall.html" target="_blank" rel="noopener">TeX Live</a>，Hachimitex 会自动识别路径。</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div>Hachimitex · 本地优先 AI LaTeX 论文工作台</div>
+    <div style="margin-top:8px;">
+      <a href="https://github.com/shilinli48-ux/Hachimitex" target="_blank" rel="noopener">GitHub 源码</a>
+      <a href="https://github.com/shilinli48-ux/Hachimitex/releases" target="_blank" rel="noopener">全部发布版本</a>
+      <a href="https://github.com/shilinli48-ux/Hachimitex/issues" target="_blank" rel="noopener">问题反馈</a>
+    </div>
+  </footer>
+
+  <script>
+    const REPO = "shilinli48-ux/Hachimitex";
+    const FALLBACK = {
+      macDmg: `https://github.com/${REPO}/releases/latest/download/Hachimitex-macOS.dmg`,
+      macZip: `https://github.com/${REPO}/releases/latest/download/Hachimitex-macOS.zip`,
+      winZip: `https://github.com/${REPO}/releases/latest/download/Hachimitex-Windows-x64.zip`,
+    };
+
+    const isWin = /Win/i.test(navigator.platform || navigator.userAgent || "");
+
+    function switchGuideTab(os) {
+      document.querySelectorAll("#installTabs .tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.os === os));
+      document.getElementById("guideMac").classList.toggle("hidden", os !== "mac");
+      document.getElementById("guideWin").classList.toggle("hidden", os !== "win");
+    }
+
+    document.querySelectorAll("#installTabs .tab-btn").forEach((b) => {
+      b.addEventListener("click", () => switchGuideTab(b.dataset.os));
+    });
+
+    document.querySelectorAll(".copy-mini").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(btn.dataset.copy || "");
+          const old = btn.textContent;
+          btn.textContent = "已复制";
+          setTimeout(() => (btn.textContent = old), 1600);
+        } catch {}
+      });
+    });
+
+    document.getElementById("btnThemeToggle").addEventListener("click", () => {
+      const root = document.documentElement;
+      const cur = root.getAttribute("data-theme") || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      root.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
+    });
+
+    function formatMB(bytes) {
+      if (!bytes) return "";
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function applyLinks(macDmgUrl, macZipUrl, winZipUrl, macSize, winSize) {
+      const pBtn = document.getElementById("btnDlPrimary");
+      const pTxt = document.getElementById("btnDlPrimaryText");
+      const sBtn = document.getElementById("btnDlSecondary");
+      const sTxt = document.getElementById("btnDlSecondaryText");
+      document.getElementById("linkMacZip").href = macZipUrl;
+
+      const macLabel = `下载 macOS 版 (.dmg)${macSize ? ` · ${macSize}` : ""}`;
+      const winLabel = `下载 Windows 绿色版 (.zip)${winSize ? ` · ${winSize}` : ""}`;
+
+      if (isWin) {
+        pBtn.href = winZipUrl;
+        pTxt.textContent = winLabel;
+        sBtn.href = macDmgUrl;
+        sTxt.textContent = macLabel;
+        switchGuideTab("win");
+      } else {
+        pBtn.href = macDmgUrl;
+        pTxt.textContent = macLabel;
+        sBtn.href = winZipUrl;
+        sTxt.textContent = winLabel;
+        switchGuideTab("mac");
+      }
+    }
+
+    applyLinks(FALLBACK.macDmg, FALLBACK.macZip, FALLBACK.winZip, "", "");
+
+    fetch("/api/latest-release")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((rel) => {
+        if (!rel || !rel.tag_name) {
+          const banner = document.getElementById("buildBanner");
+          banner.style.display = "block";
+          banner.textContent = "首个跨平台安装包正在 GitHub Actions 云端自动构建中，约 3 分钟后刷新即可直接下载。";
+          return;
+        }
+        document.getElementById("versionLabel").textContent = `${rel.tag_name} · macOS & Windows 免费开源`;
+        const assets = rel.assets || [];
+        const macDmg = assets.find((a) => /macOS.*\.dmg$/i.test(a.name));
+        const macZip = assets.find((a) => /macOS.*\.zip$/i.test(a.name));
+        const winZip = assets.find((a) => /Windows.*\.zip$/i.test(a.name));
+        applyLinks(
+          (macDmg && macDmg.browser_download_url) || FALLBACK.macDmg,
+          (macZip && macZip.browser_download_url) || FALLBACK.macZip,
+          (winZip && winZip.browser_download_url) || FALLBACK.winZip,
+          macDmg ? formatMB(macDmg.size) : "",
+          winZip ? formatMB(winZip.size) : ""
+        );
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>
