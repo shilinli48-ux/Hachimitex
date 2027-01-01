@@ -36,6 +36,7 @@ from .keychain import (
     delete_api_key,
     is_keychain_available,
     load_api_key,
+    sanitize_secret,
     save_api_key,
     secret_storage_backend,
 )
@@ -220,12 +221,13 @@ class WorkspaceStore:
         profiles = llm.get("profiles") if isinstance(llm.get("profiles"), dict) else {}
         prof = profiles.get(prov) if isinstance(profiles.get(prov), dict) else {}
 
-        # Legacy migration: if profile empty and active provider matches top-level fields
-        model = str(prof.get("model") or (llm.get("model") if prov == llm.get("provider") else "") or "")
-        base_url = str(prof.get("base_url") or (llm.get("base_url") if prov == llm.get("provider") else "") or "")
+        # Legacy migration: only fall back to top-level model/base_url when profiles dict has no entry for prov
+        has_profile_entry = isinstance(profiles.get(prov), dict)
+        model = str(prof.get("model") or ("" if has_profile_entry else (llm.get("model") if prov == llm.get("provider") else "")) or "")
+        base_url = str(prof.get("base_url") or ("" if has_profile_entry else (llm.get("base_url") if prov == llm.get("provider") else "")) or "")
         api_key, storage = self._load_raw_provider_key(prov, prof)
-        if not api_key and prov == llm.get("provider") and llm.get("api_key"):
-            api_key = str(llm.get("api_key"))
+        if not api_key and not has_profile_entry and prov == llm.get("provider") and llm.get("api_key"):
+            api_key = sanitize_secret(str(llm.get("api_key")))
             storage = "sqlite"
 
         return {
@@ -313,18 +315,20 @@ class WorkspaceStore:
 
         ui_profiles: Dict[str, Dict[str, object]] = {}
         for prov_id, preset in PROVIDER_PRESETS.items():
-            p_raw = raw_profiles.get(prov_id) if isinstance(raw_profiles.get(prov_id), dict) else {}
+            has_entry = isinstance(raw_profiles.get(prov_id), dict)
+            p_raw = raw_profiles.get(prov_id) if has_entry else {}
             secret, storage = self._load_raw_provider_key(prov_id, p_raw)
-            if not secret and prov_id == active_prov and llm.get("api_key"):
-                secret = str(llm.get("api_key"))
+            if not secret and not has_entry and prov_id == active_prov and llm.get("api_key"):
+                secret = sanitize_secret(str(llm.get("api_key")))
                 storage = "sqlite"
             ui_profiles[prov_id] = {
                 "name": preset["name"],
                 "default_model": preset["model"],
                 "default_base_url": preset["base_url"],
                 "needs_key": preset["needs_key"],
-                "model": str(p_raw.get("model") or (llm.get("model") if prov_id == active_prov else "") or ""),
-                "base_url": str(p_raw.get("base_url") or (llm.get("base_url") if prov_id == active_prov else "") or ""),
+                "models": list(preset.get("models") or []),
+                "model": str(p_raw.get("model") or ("" if has_entry else (llm.get("model") if prov_id == active_prov else "")) or ""),
+                "base_url": str(p_raw.get("base_url") or ("" if has_entry else (llm.get("base_url") if prov_id == active_prov else "")) or ""),
                 "has_key": bool(secret),
                 "key_preview": _mask_secret(secret),
                 "key_storage": storage,
@@ -472,36 +476,44 @@ class WorkspaceStore:
     def update_settings(self, patch: Dict[str, object]) -> Dict[str, object]:
         cur = self._get_raw_settings()
 
-        # 1. Handle LLM update + per-provider profile + macOS Keychain storage
+        # 1. Handle LLM update + per-provider profile + OS Keychain/DPAPI storage
         if isinstance(patch.get("llm"), dict):
             llm_patch = patch["llm"]
             cur_llm = cur["llm"]
             assert isinstance(cur_llm, dict)
             profiles = cur_llm.get("profiles") if isinstance(cur_llm.get("profiles"), dict) else {}
 
-            prov = str(llm_patch.get("provider") or cur_llm.get("provider") or "demo").strip().lower()
-            cur_llm["provider"] = prov
+            prev_active = str(cur_llm.get("provider") or "demo").strip().lower()
+            prov = str(llm_patch.get("provider") or prev_active or "demo").strip().lower()
+            # When clearing a key for a non-active provider (or switch_active=False), do NOT hijack the active provider!
+            should_switch_active = llm_patch.get("switch_active")
+            if should_switch_active is None:
+                should_switch_active = not (bool(llm_patch.get("clear_api_key")) and prov != prev_active)
+            if should_switch_active:
+                cur_llm["provider"] = prov
             if "temperature" in llm_patch:
                 cur_llm["temperature"] = float(llm_patch["temperature"])
 
             prof = dict(profiles.get(prov) or {})
             if "model" in llm_patch:
                 prof["model"] = str(llm_patch["model"]).strip()
-                cur_llm["model"] = prof["model"]
             if "base_url" in llm_patch:
                 prof["base_url"] = str(llm_patch["base_url"]).strip()
-                cur_llm["base_url"] = prof["base_url"]
 
             if llm_patch.get("clear_api_key"):
                 if self.use_keychain:
                     delete_api_key(prov)
                 prof.pop("api_key_fallback", None)
                 prof.pop("api_key", None)
-                cur_llm["api_key"] = ""
+                if cur_llm.get("provider") == prov:
+                    cur_llm["api_key"] = ""
             elif "api_key" in llm_patch:
-                new_key = str(llm_patch["api_key"]).strip()
+                new_key = sanitize_secret(str(llm_patch["api_key"]))
                 if new_key:
-                    stored_in_kc = self.use_keychain and save_api_key(prov, new_key)
+                    stored_in_kc = False
+                    if self.use_keychain and save_api_key(prov, new_key):
+                        # Verify read-back succeeds (guards against locked macOS Keychain / ACL mismatch)
+                        stored_in_kc = load_api_key(prov) == new_key
                     if stored_in_kc:
                         prof.pop("api_key_fallback", None)
                         prof.pop("api_key", None)
@@ -512,6 +524,12 @@ class WorkspaceStore:
 
             profiles[prov] = prof
             cur_llm["profiles"] = profiles
+
+            # Always synchronize top-level model/base_url with the ACTIVE provider so switching never leaks stale values
+            active_now = str(cur_llm.get("provider") or "demo").strip().lower()
+            active_prof = profiles.get(active_now) if isinstance(profiles.get(active_now), dict) else {}
+            cur_llm["model"] = str(active_prof.get("model") or "")
+            cur_llm["base_url"] = str(active_prof.get("base_url") or "")
 
         # 2. Compiler settings
         if isinstance(patch.get("compiler"), dict) and isinstance(cur["compiler"], dict):

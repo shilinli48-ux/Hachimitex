@@ -18,6 +18,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
+from .version import APP_VERSION
+
 
 PROVIDER_PRESETS: Dict[str, Dict[str, object]] = {
     "demo": {
@@ -26,6 +28,7 @@ PROVIDER_PRESETS: Dict[str, Dict[str, object]] = {
         "model": "offline-academic-demo",
         "needs_key": False,
         "protocol": "demo",
+        "models": [],
     },
     "deepseek": {
         "name": "DeepSeek",
@@ -33,6 +36,10 @@ PROVIDER_PRESETS: Dict[str, Dict[str, object]] = {
         "model": "deepseek-chat",
         "needs_key": True,
         "protocol": "openai",
+        "models": [
+            {"id": "deepseek-chat", "label": "deepseek-chat（DeepSeek-V3 · 日常翻译推荐）"},
+            {"id": "deepseek-reasoner", "label": "deepseek-reasoner（DeepSeek-R1 · 深度推理润色）"},
+        ],
     },
     "siliconflow": {
         "name": "硅基流动 SiliconFlow",
@@ -40,6 +47,13 @@ PROVIDER_PRESETS: Dict[str, Dict[str, object]] = {
         "model": "Qwen/Qwen2.5-7B-Instruct",
         "needs_key": True,
         "protocol": "openai",
+        "models": [
+            {"id": "Qwen/Qwen2.5-7B-Instruct", "label": "Qwen2.5-7B-Instruct（轻量免费/极速 · 推荐）"},
+            {"id": "Qwen/Qwen2.5-72B-Instruct", "label": "Qwen2.5-72B-Instruct（高质量学术翻译）"},
+            {"id": "deepseek-ai/DeepSeek-V3", "label": "DeepSeek-V3（硅基国内高速线路）"},
+            {"id": "deepseek-ai/DeepSeek-R1", "label": "DeepSeek-R1（硅基深度推理）"},
+            {"id": "Qwen/Qwen3-32B", "label": "Qwen3-32B"},
+        ],
     },
     "gemini": {
         "name": "Google Gemini",
@@ -47,6 +61,12 @@ PROVIDER_PRESETS: Dict[str, Dict[str, object]] = {
         "model": "gemini-2.5-flash",
         "needs_key": True,
         "protocol": "gemini",
+        "models": [
+            {"id": "gemini-2.5-flash", "label": "gemini-2.5-flash（快速高免费额度 · 推荐）"},
+            {"id": "gemini-2.5-pro", "label": "gemini-2.5-pro（顶会精翻与深度审校）"},
+            {"id": "gemini-2.5-flash-lite", "label": "gemini-2.5-flash-lite（超轻极速）"},
+            {"id": "gemini-2.0-flash", "label": "gemini-2.0-flash"},
+        ],
     },
     "openai": {
         "name": "OpenAI",
@@ -54,13 +74,25 @@ PROVIDER_PRESETS: Dict[str, Dict[str, object]] = {
         "model": "gpt-4o-mini",
         "needs_key": True,
         "protocol": "openai",
+        "models": [
+            {"id": "gpt-4o-mini", "label": "gpt-4o-mini（高性价比极速翻译 · 推荐）"},
+            {"id": "gpt-4.1-mini", "label": "gpt-4.1-mini（新一代高性价比）"},
+            {"id": "gpt-4o", "label": "gpt-4o（综合主力旗舰）"},
+            {"id": "gpt-4.1", "label": "gpt-4.1（长文精准润色）"},
+            {"id": "o4-mini", "label": "o4-mini（推理模型）"},
+        ],
     },
     "claude": {
         "name": "Anthropic Claude",
         "base_url": "https://api.anthropic.com/v1",
-        "model": "claude-3-5-sonnet-latest",
+        "model": "claude-sonnet-4-5",
         "needs_key": True,
         "protocol": "claude",
+        "models": [
+            {"id": "claude-sonnet-4-5", "label": "claude-sonnet-4-5（学术写作旗舰 · 推荐）"},
+            {"id": "claude-haiku-4-5", "label": "claude-haiku-4-5（轻量极速）"},
+            {"id": "claude-opus-4-1", "label": "claude-opus-4-1（深度精校）"},
+        ],
     },
     "openrouter": {
         "name": "OpenRouter",
@@ -68,6 +100,13 @@ PROVIDER_PRESETS: Dict[str, Dict[str, object]] = {
         "model": "google/gemini-2.5-flash",
         "needs_key": True,
         "protocol": "openai",
+        "models": [
+            {"id": "google/gemini-2.5-flash", "label": "google/gemini-2.5-flash（推荐）"},
+            {"id": "deepseek/deepseek-chat-v3-0324", "label": "deepseek/deepseek-chat-v3-0324"},
+            {"id": "anthropic/claude-sonnet-4.5", "label": "anthropic/claude-sonnet-4.5"},
+            {"id": "openai/gpt-4o-mini", "label": "openai/gpt-4o-mini"},
+            {"id": "openai/gpt-4.1-mini", "label": "openai/gpt-4.1-mini"},
+        ],
     },
     "ollama": {
         "name": "Ollama 本地模型",
@@ -75,6 +114,13 @@ PROVIDER_PRESETS: Dict[str, Dict[str, object]] = {
         "model": "qwen2.5:7b",
         "needs_key": False,
         "protocol": "openai",
+        "models": [
+            {"id": "qwen2.5:7b", "label": "qwen2.5:7b（16GB 内存推荐）"},
+            {"id": "qwen2.5:3b", "label": "qwen2.5:3b（8GB 内存轻量）"},
+            {"id": "qwen2.5:14b", "label": "qwen2.5:14b（高配推荐）"},
+            {"id": "deepseek-r1:8b", "label": "deepseek-r1:8b（本地推理）"},
+            {"id": "llama3.1:8b", "label": "llama3.1:8b（英文写作）"},
+        ],
     },
     "custom": {
         "name": "自定义 OpenAI 兼容接口",
@@ -82,6 +128,13 @@ PROVIDER_PRESETS: Dict[str, Dict[str, object]] = {
         "model": "gpt-4o-mini",
         "needs_key": True,
         "protocol": "openai",
+        "models": [
+            {"id": "gpt-4o-mini", "label": "gpt-4o-mini"},
+            {"id": "gpt-4o", "label": "gpt-4o"},
+            {"id": "deepseek-chat", "label": "deepseek-chat"},
+            {"id": "gemini-2.5-flash", "label": "gemini-2.5-flash"},
+            {"id": "claude-sonnet-4-5", "label": "claude-sonnet-4-5"},
+        ],
     },
 }
 
@@ -96,14 +149,24 @@ class LLMConfig:
     timeout: int = 45
 
     def effective_base_url(self) -> str:
-        if self.base_url.strip():
-            return self.base_url.strip().rstrip("/")
+        raw = self.base_url.strip()
+        if raw:
+            base = raw.rstrip("/")
+            # Guard against beginners pasting the full endpoint URL (e.g. .../v1/chat/completions)
+            if self.effective_protocol() == "openai" and base.lower().endswith("/chat/completions"):
+                base = base[: -len("/chat/completions")].rstrip("/")
+            elif self.effective_protocol() == "claude" and base.lower().endswith("/messages"):
+                base = base[: -len("/messages")].rstrip("/")
+            return base
         preset = PROVIDER_PRESETS.get(self.provider.lower(), {})
         return str(preset.get("base_url", ""))
 
     def effective_model(self) -> str:
-        if self.model.strip():
-            return self.model.strip()
+        raw = self.model.strip()
+        if raw:
+            if self.effective_protocol() == "gemini" and raw.startswith("models/"):
+                return raw[len("models/") :]
+            return raw
         preset = PROVIDER_PRESETS.get(self.provider.lower(), {})
         return str(preset.get("model", "gpt-4o-mini"))
 
@@ -353,32 +416,73 @@ class LLMClient:
     def __init__(self, config: LLMConfig) -> None:
         self.config = config
 
+    def _build_ssl_context(self) -> ssl.SSLContext:
+        ctx = ssl.create_default_context()
+        try:
+            import certifi  # type: ignore[import-not-found]
+            ctx.load_verify_locations(cafile=certifi.where())
+        except Exception:
+            pass
+        return ctx
+
     def _http_post_json(
         self, url: str, payload: Dict[str, object], headers: Dict[str, str]
     ) -> Dict[str, object]:
+        req_headers = {"User-Agent": f"Hachimitex/{APP_VERSION} (Desktop LaTeX IDE)"}
+        req_headers.update(headers)
         data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-        ctx = ssl.create_default_context()
+        req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+        ctx = self._build_ssl_context()
         try:
             # Bypass system HTTP proxy for local endpoints (e.g. Ollama on 127.0.0.1/localhost)
-            if "://127.0.0.1" in url or "://localhost" in url:
+            if "://127.0.0.1" in url or "://localhost" in url or "://[::1]" in url:
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 cm = opener.open(req, timeout=self.config.timeout)
             else:
                 cm = urllib.request.urlopen(req, timeout=self.config.timeout, context=ctx)
             with cm as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
-                return json.loads(raw)
+                try:
+                    parsed = json.loads(raw)
+                except json.JSONDecodeError as je:
+                    raise RuntimeError(f"接口返回了非 JSON 内容（请检查 Base URL 是否正确）：{raw[:200]}") from je
+                if isinstance(parsed, dict) and parsed.get("error") and not parsed.get("choices") and not parsed.get("candidates") and not parsed.get("content"):
+                    err_obj = parsed["error"]
+                    err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                    raise RuntimeError(f"LLM API 返回错误：{err_msg}")
+                return parsed
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", errors="replace")[:500]
             raise RuntimeError(f"LLM API HTTP {e.code}: {body}") from e
         except urllib.error.URLError as e:
             raise RuntimeError(f"无法连接 LLM API ({url}): {e.reason}") from e
 
+    @staticmethod
+    def _clean_api_key(raw_key: str) -> str:
+        k = (raw_key or "").replace("\u200b", "").replace("\ufeff", "").strip()
+        if k.lower().startswith("bearer "):
+            k = k[7:].strip()
+        return k.replace("\r", "").replace("\n", "").strip()
+
+    @staticmethod
+    def _detect_key_mismatch_hint(provider: str, key: str) -> Optional[str]:
+        if not key:
+            return None
+        if provider == "gemini" and key.startswith("sk-"):
+            return "检测到你粘贴的是 sk-... 格式密钥，但当前选择了 Google Gemini（Gemini 密钥通常以 AIza 开头，请检查是否选错服务商）"
+        if provider in {"deepseek", "openai", "siliconflow", "openrouter"} and key.startswith("AIza"):
+            return "检测到你粘贴的是 Google Gemini 密钥（AIza...），请先把上方「服务提供商」切换为 Google Gemini"
+        if provider != "claude" and key.startswith("sk-ant-"):
+            return "检测到你粘贴的是 Anthropic Claude 密钥（sk-ant-...），请先把上方「服务提供商」切换为 Anthropic Claude"
+        if provider == "claude" and key.startswith("AIza"):
+            return "检测到你粘贴的是 Google Gemini 密钥（AIza...），请先把上方「服务提供商」切换为 Google Gemini"
+        return None
+
     def chat(self, system_prompt: str, user_prompt: str) -> str:
         provider = self.config.provider.lower()
         protocol = self.config.effective_protocol()
-        if protocol == "demo" or (provider != "ollama" and not self.config.api_key.strip()):
+        clean_key = self._clean_api_key(self.config.api_key)
+        if protocol == "demo" or (provider != "ollama" and not clean_key):
             raise RuntimeError("DEMO_MODE")
 
         if protocol == "openai":
@@ -387,10 +491,10 @@ class LLMClient:
                 raise RuntimeError("请填写自定义接口的 API Base URL")
             url = f"{base}/chat/completions"
             headers = {"Content-Type": "application/json"}
-            if self.config.api_key.strip():
-                headers["Authorization"] = f"Bearer {self.config.api_key.strip()}"
+            if clean_key:
+                headers["Authorization"] = f"Bearer {clean_key}"
             if provider == "openrouter":
-                headers["HTTP-Referer"] = "https://hachimitex.local"
+                headers["HTTP-Referer"] = "https://hachimitex.pages.dev"
                 headers["X-Title"] = "Hachimitex"
             payload = {
                 "model": self.config.effective_model(),
@@ -401,27 +505,47 @@ class LLMClient:
                 ],
             }
             resp = self._http_post_json(url, payload, headers)
-            return resp["choices"][0]["message"]["content"].strip()
+            choices = resp.get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise RuntimeError(f"接口未返回有效 choices：{str(resp)[:240]}")
+            msg = choices[0].get("message") if isinstance(choices[0], dict) else {}
+            content = (msg.get("content") if isinstance(msg, dict) else None) or ""
+            return str(content).strip()
 
         if protocol == "gemini":
             model = self.config.effective_model()
             base = self.config.effective_base_url()
-            url = f"{base}/models/{model}:generateContent?key={self.config.api_key.strip()}"
-            headers = {"Content-Type": "application/json"}
+            url = f"{base}/models/{model}:generateContent"
+            headers = {
+                "Content-Type": "application/json",
+                "x-goog-api-key": clean_key,
+            }
             payload = {
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
                 "generationConfig": {"temperature": self.config.temperature},
             }
             resp = self._http_post_json(url, payload, headers)
-            parts = resp["candidates"][0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts).strip()
+            candidates = resp.get("candidates")
+            if not isinstance(candidates, list) or not candidates:
+                pf = resp.get("promptFeedback")
+                raise RuntimeError(f"Gemini 未返回候选回复：{pf or str(resp)[:200]}")
+            content_obj = candidates[0].get("content") if isinstance(candidates[0], dict) else {}
+            parts = content_obj.get("parts") if isinstance(content_obj, dict) else []
+            text_out = "".join(
+                str(p.get("text", ""))
+                for p in (parts or [])
+                if isinstance(p, dict) and not p.get("thought")
+            ).strip()
+            if not text_out:
+                text_out = "".join(str(p.get("text", "")) for p in (parts or []) if isinstance(p, dict)).strip()
+            return text_out
 
         if protocol == "claude":
             url = f"{self.config.effective_base_url()}/messages"
             headers = {
                 "Content-Type": "application/json",
-                "x-api-key": self.config.api_key.strip(),
+                "x-api-key": clean_key,
                 "anthropic-version": "2023-06-01",
             }
             payload = {
@@ -433,16 +557,136 @@ class LLMClient:
             }
             resp = self._http_post_json(url, payload, headers)
             return "".join(
-                blk.get("text", "") for blk in resp.get("content", []) if blk.get("type") == "text"
+                blk.get("text", "") for blk in resp.get("content", []) if isinstance(blk, dict) and blk.get("type") == "text"
             ).strip()
 
         raise RuntimeError(f"Unsupported LLM provider: {provider}")
+
+    def _http_get_json(self, url: str, headers: Dict[str, str], timeout: int = 12) -> Dict[str, object]:
+        req_headers = {"User-Agent": f"Hachimitex/{APP_VERSION} (Desktop LaTeX IDE)"}
+        req_headers.update(headers)
+        req = urllib.request.Request(url, headers=req_headers, method="GET")
+        ctx = self._build_ssl_context()
+        try:
+            if "://127.0.0.1" in url or "://localhost" in url or "://[::1]" in url:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                cm = opener.open(req, timeout=timeout)
+            else:
+                cm = urllib.request.urlopen(req, timeout=timeout, context=ctx)
+            with cm as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return json.loads(raw)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")[:300]
+            raise RuntimeError(f"HTTP {e.code}: {body}") from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"无法连接 ({url}): {e.reason}") from e
+
+    def list_available_models(self) -> Dict[str, object]:
+        """Fetch live models from the provider (or local Ollama), merging with curated presets."""
+        provider = self.config.provider.lower()
+        protocol = self.config.effective_protocol()
+        preset = PROVIDER_PRESETS.get(provider, {})
+        preset_models = list(preset.get("models") or [])  # type: ignore[arg-type]
+        if provider == "demo":
+            return {"ok": True, "source": "preset", "models": []}
+
+        clean_key = self._clean_api_key(self.config.api_key)
+        base = self.config.effective_base_url()
+        if provider != "ollama" and not clean_key:
+            return {"ok": True, "source": "preset", "models": preset_models, "message": "填入 API Key 后可在线拉取该账号全部可用模型"}
+        if not base:
+            return {"ok": False, "source": "preset", "models": preset_models, "message": "请先填写 API Base URL"}
+
+        live_ids: List[str] = []
+        try:
+            if provider == "ollama":
+                # Prefer Ollama native /api/tags (shows exact locally pulled models)
+                ollama_root = re.sub(r"/v1/?$", "", base)
+                data = self._http_get_json(f"{ollama_root}/api/tags", {}, timeout=8)
+                for m in data.get("models") or []:
+                    if isinstance(m, dict) and m.get("name"):
+                        live_ids.append(str(m["name"]))
+            elif protocol == "gemini":
+                data = self._http_get_json(f"{base}/models", {"x-goog-api-key": clean_key}, timeout=12)
+                for m in data.get("models") or []:
+                    if not isinstance(m, dict):
+                        continue
+                    methods = m.get("supportedGenerationMethods") or []
+                    if methods and "generateContent" not in methods:
+                        continue
+                    name = str(m.get("name") or "")
+                    if name.startswith("models/"):
+                        name = name[len("models/") :]
+                    if name and ("gemini" in name.lower()):
+                        live_ids.append(name)
+            elif protocol == "claude":
+                data = self._http_get_json(
+                    f"{base}/models",
+                    {"x-api-key": clean_key, "anthropic-version": "2023-06-01"},
+                    timeout=12,
+                )
+                for m in data.get("data") or []:
+                    if isinstance(m, dict) and m.get("id"):
+                        live_ids.append(str(m["id"]))
+            else:
+                headers = {"Authorization": f"Bearer {clean_key}"} if clean_key else {}
+                data = self._http_get_json(f"{base}/models", headers, timeout=12)
+                for m in data.get("data") or []:
+                    if isinstance(m, dict) and m.get("id"):
+                        mid = str(m["id"])
+                        # Skip non-chat embedding/audio/image-only utility models on huge catalogs
+                        low = mid.lower()
+                        if any(skip in low for skip in ("embedding", "whisper", "tts-", "dall-e", "moderation", "realtime", "transcribe")):
+                            continue
+                        live_ids.append(mid)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "source": "preset",
+                "models": preset_models,
+                "message": f"在线拉取模型列表失败，已展示内置推荐列表（{str(exc)[:140]}）",
+            }
+
+        # Deduplicate while putting curated presets (with Chinese labels) first if live list includes them, or live Ollama models first
+        seen = set()
+        merged: List[Dict[str, str]] = []
+        preset_map = {str(p["id"]): str(p["label"]) for p in preset_models if isinstance(p, dict) and p.get("id")}
+        if provider == "ollama" and live_ids:
+            for mid in live_ids:
+                if mid not in seen:
+                    seen.add(mid)
+                    merged.append({"id": mid, "label": f"{mid}（本机已下载）"})
+            for p in preset_models:
+                pid = str(p["id"])
+                if pid not in seen:
+                    seen.add(pid)
+                    merged.append({"id": pid, "label": str(p["label"])})
+        else:
+            for p in preset_models:
+                pid = str(p["id"])
+                if pid not in seen:
+                    seen.add(pid)
+                    merged.append({"id": pid, "label": str(p["label"])})
+            for mid in sorted(live_ids)[:80]:
+                if mid not in seen:
+                    seen.add(mid)
+                    merged.append({"id": mid, "label": preset_map.get(mid, mid)})
+
+        return {
+            "ok": True,
+            "source": "live",
+            "count": len(live_ids),
+            "models": merged,
+            "message": f"已拉取 {len(live_ids)} 个可用模型" if live_ids else "已加载推荐模型列表",
+        }
 
     def test_connection(self) -> Dict[str, object]:
         """Verify API reachability, auth, and model availability with a minimal ping."""
         t0 = time.time()
         provider = self.config.provider.lower()
         model = self.config.effective_model()
+        clean_key = self._clean_api_key(self.config.api_key)
         if provider == "demo":
             return {
                 "ok": True,
@@ -452,7 +696,7 @@ class LLMClient:
                 "reply": "OK",
                 "message": "离线学术演示模式就绪（无需 API Key）",
             }
-        if provider != "ollama" and not self.config.api_key.strip():
+        if provider != "ollama" and not clean_key:
             return {
                 "ok": False,
                 "provider": provider,
@@ -460,9 +704,26 @@ class LLMClient:
                 "latency_ms": 0,
                 "message": "请先填写 API Key",
             }
+        if provider == "custom" and not self.config.effective_base_url():
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": 0,
+                "message": "请先填写自定义接口的 API Base URL（通常以 /v1 结尾）",
+            }
+        mismatch = self._detect_key_mismatch_hint(provider, clean_key)
+        if mismatch:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": 0,
+                "message": mismatch,
+            }
         try:
             old_timeout = self.config.timeout
-            self.config.timeout = min(old_timeout, 15)
+            self.config.timeout = min(max(old_timeout, 15), 25)
             try:
                 reply = self.chat(
                     "You are a connectivity test endpoint.",
@@ -482,16 +743,23 @@ class LLMClient:
         except Exception as exc:
             latency = int((time.time() - t0) * 1000)
             err = str(exc)
-            if "HTTP 401" in err or "HTTP 403" in err:
-                hint = "鉴权失败（API Key 无效或无权限）"
-            elif "HTTP 404" in err:
-                hint = f"接口或模型 `{model}` 不存在，请检查 Base URL 与模型名"
-            elif "HTTP 429" in err:
-                hint = "请求频率受限或余额不足 (HTTP 429)"
+            low = err.lower()
+            if "http 401" in low or "http 403" in low or "api_key_invalid" in low or "invalid api key" in low:
+                hint = "鉴权失败（API Key 无效、已过期或无权限，请检查是否选对服务商或多余空格）"
+            elif "http 402" in low or "insufficient balance" in low:
+                hint = "账户余额不足 (HTTP 402)，请前往服务商控制台充值后再试"
+            elif "http 404" in low:
+                hint = f"接口或模型 `{model}` 不存在 (HTTP 404)，请检查 Base URL（通常到 /v1）与模型名"
+            elif "http 429" in low or "quota" in low or "rate limit" in low:
+                hint = "请求频率受限或免费额度已用完 (HTTP 429)，请稍候重试或检查额度"
+            elif "socks" in low:
+                hint = "检测到系统启用了 SOCKS 代理，请切换代理软件的 HTTP 代理端口 / TUN 模式，或改用国内直连的 DeepSeek / 硅基流动"
+            elif "certificate_verify_failed" in low or "ssl" in low:
+                hint = f"HTTPS 证书校验失败（常见于系统代理抓包/公司网络）：{err[:160]}"
             elif provider == "ollama":
-                hint = "无法连接本地 Ollama（请确认 `ollama serve` 已启动且端口为 11434）"
+                hint = "无法连接本地 Ollama（请确认 Ollama 已启动、端口为 11434 且已执行 ollama pull 下载模型）"
             else:
-                hint = err[:200]
+                hint = err[:240]
             return {
                 "ok": False,
                 "provider": provider,
@@ -530,9 +798,23 @@ class LLMClient:
         )
         user_prompt = json.dumps(segments, ensure_ascii=False)
         raw = self.chat(sys_prompt, user_prompt)
-        # Strip optional markdown code fences
-        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
-        parsed = json.loads(cleaned)
+        # Strip optional <think>...</think> blocks (DeepSeek-R1 / QwQ / Qwen3) and markdown code fences
+        cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE).strip()
+        parsed = None
+        try:
+            parsed = json.loads(cleaned)
+        except json.JSONDecodeError:
+            # Try extracting the outermost JSON array [...] if the model prefixed prose
+            lb, rb = cleaned.find("["), cleaned.rfind("]")
+            if lb != -1 and rb > lb:
+                try:
+                    parsed = json.loads(cleaned[lb : rb + 1])
+                except json.JSONDecodeError:
+                    parsed = None
+            # Single-paragraph graceful fallback if model returned plain translated text directly
+            if parsed is None and len(segments) == 1 and cleaned and not cleaned.startswith("{"):
+                parsed = [cleaned]
         if not isinstance(parsed, list) or len(parsed) != len(segments):
             raise RuntimeError(
                 f"LLM returned {len(parsed) if isinstance(parsed, list) else 'non-list'} items, expected {len(segments)}"

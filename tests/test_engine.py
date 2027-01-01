@@ -1732,6 +1732,122 @@ A & B & C \\
             time.sleep(0.35)
             self.assertTrue(relaunch_called)
 
+    def test_23_api_binding_edge_cases_and_sanitization(self) -> None:
+        """Verify BYOK key sanitization, cross-provider isolation on clear, URL/model normalization, Gemini header auth & <think> handling."""
+        import io
+        from unittest import mock
+        from engine.keychain import sanitize_secret
+        from engine.llm import LLMClient, LLMConfig
+
+        # 1. Secret sanitization (Bearer prefix, quotes, newlines, zero-width space)
+        self.assertEqual(sanitize_secret('  "Bearer sk-abc123\u200b\n"  '), "sk-abc123")
+        self.assertEqual(sanitize_secret("Bearer AIzaSyTestKey\r\n"), "AIzaSyTestKey")
+
+        # 2. URL & model normalization
+        cfg_oa = LLMConfig(provider="custom", base_url="https://relay.example.com/v1/chat/completions/", model="gpt-4o-mini", api_key="sk-x")
+        self.assertEqual(cfg_oa.effective_base_url(), "https://relay.example.com/v1")
+
+        cfg_gem = LLMConfig(provider="gemini", model="models/gemini-2.5-flash", api_key="AIzaTest")
+        self.assertEqual(cfg_gem.effective_model(), "gemini-2.5-flash")
+
+        # 3. Key-to-provider mismatch & custom missing URL hints
+        r_mis1 = LLMClient(LLMConfig(provider="deepseek", api_key="AIzaWrongProvider")).test_connection()
+        self.assertFalse(r_mis1["ok"])
+        self.assertIn("Google Gemini", str(r_mis1["message"]))
+
+        r_mis2 = LLMClient(LLMConfig(provider="gemini", api_key="sk-wrong-provider")).test_connection()
+        self.assertFalse(r_mis2["ok"])
+        self.assertIn("AIza", str(r_mis2["message"]))
+
+        r_cust = LLMClient(LLMConfig(provider="custom", api_key="sk-custom-key", base_url="")).test_connection()
+        self.assertFalse(r_cust["ok"])
+        self.assertIn("Base URL", str(r_cust["message"]))
+
+        # 4. Gemini uses x-goog-api-key header (no ?key= query leak) and skips thought parts
+        captured = {}
+        def fake_post(self_client, url, payload, headers):
+            captured["url"] = url
+            captured["headers"] = headers
+            return {
+                "candidates": [{
+                    "content": {
+                        "parts": [
+                            {"text": "internal thinking...", "thought": True},
+                            {"text": "<think>plan</think>\n[\"你好，[[P0]]。\"]"},
+                        ]
+                    }
+                }]
+            }
+
+        with mock.patch.object(LLMClient, "_http_post_json", fake_post):
+            client = LLMClient(LLMConfig(provider="gemini", model="models/gemini-2.5-flash", api_key="Bearer AIzaHeaderOnly"))
+            out, mode = client.translate_batch(["Hello, [[P0]]."], "en", "zh")
+            self.assertNotIn("?key=", captured["url"])
+            self.assertTrue(captured["url"].endswith("/models/gemini-2.5-flash:generateContent"))
+            self.assertEqual(captured["headers"].get("x-goog-api-key"), "AIzaHeaderOnly")
+            self.assertEqual(out, ["你好，[[P0]]。"])
+            self.assertEqual(mode, "gemini:gemini-2.5-flash")
+
+        # 5. Cross-provider isolation: clearing Gemini key does NOT hijack active DeepSeek or leak DeepSeek model into Gemini!
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx.store.update_settings({
+                "llm": {"provider": "gemini", "api_key": "AIzaOldGeminiKey"}
+            })
+            ctx.store.update_settings({
+                "llm": {"provider": "deepseek", "model": "deepseek-reasoner", "base_url": "https://api.deepseek.com/v1", "api_key": "Bearer sk-ds-live-9999"}
+            })
+            # Clear Gemini while DeepSeek is active
+            s_after_clear = ctx.store.update_settings({
+                "llm": {"provider": "gemini", "clear_api_key": True, "switch_active": False}
+            })
+            self.assertEqual(s_after_clear["llm"]["provider"], "deepseek")
+            self.assertTrue(s_after_clear["llm"]["profiles"]["deepseek"]["has_key"])
+            self.assertFalse(s_after_clear["llm"]["profiles"]["gemini"]["has_key"])
+            self.assertEqual(ctx.store.resolve_llm_secret("deepseek")["api_key"], "sk-ds-live-9999")
+
+            # Switch to Gemini without specifying model -> must NOT inherit deepseek-reasoner!
+            s_gem = ctx.store.update_settings({"llm": {"provider": "gemini", "api_key": "AIzaNewGeminiKey"}})
+            self.assertEqual(s_gem["llm"]["provider"], "gemini")
+            self.assertEqual(s_gem["llm"]["model"], "")
+            self.assertEqual(ctx.store.resolve_llm_secret("gemini")["model"], "")
+            self.assertEqual(ctx.store.resolve_llm_secret("gemini")["base_url"], "")
+
+            # 6. Curated per-provider models exposed in /api/settings + live model fetching (/api/llm/models)
+            self.assertTrue(len(s_gem["llm"]["profiles"]["deepseek"]["models"]) >= 2)
+            self.assertTrue(len(s_gem["llm"]["profiles"]["gemini"]["models"]) >= 3)
+            self.assertTrue(len(s_gem["llm"]["profiles"]["openai"]["models"]) >= 4)
+
+            def fake_get(self_client, url, headers, timeout=12):
+                if "/api/tags" in url:
+                    return {"models": [{"name": "qwen2.5:14b"}, {"name": "deepseek-r1:7b"}]}
+                if "googleapis.com" in url:
+                    return {
+                        "models": [
+                            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
+                        ]
+                    }
+                return {"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}, {"id": "text-embedding-3-small"}]}
+
+            with mock.patch.object(LLMClient, "_http_get_json", fake_get):
+                ol_res = LLMClient(LLMConfig(provider="ollama")).list_available_models()
+                self.assertTrue(ol_res["ok"])
+                self.assertEqual(ol_res["models"][0]["id"], "qwen2.5:14b")
+
+                gm_res = LLMClient(LLMConfig(provider="gemini", api_key="AIzaLiveList")).list_available_models()
+                self.assertTrue(gm_res["ok"])
+                gm_ids = [m["id"] for m in gm_res["models"]]
+                self.assertIn("gemini-2.5-flash", gm_ids)
+                self.assertNotIn("text-embedding-004", gm_ids)
+
+                ds_res = LLMClient(LLMConfig(provider="deepseek", api_key="sk-live-list")).list_available_models()
+                self.assertTrue(ds_res["ok"])
+                ds_ids = [m["id"] for m in ds_res["models"]]
+                self.assertIn("deepseek-chat", ds_ids)
+                self.assertNotIn("text-embedding-3-small", ds_ids)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

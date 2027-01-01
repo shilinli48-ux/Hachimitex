@@ -1003,9 +1003,25 @@ def make_handler(ctx: AppContext):
                     api_key=raw_key,
                     base_url=base_url,
                     model=model,
-                    timeout=15,
+                    timeout=25,
                 )
                 res = LLMClient(cfg).test_connection()
+                self._send_json(200, res)
+                return
+
+            # 3f. Fetch live available models for a provider (or local Ollama installed models)
+            if path == "/api/llm/models":
+                prov = str(body.get("provider") or "demo").strip().lower()
+                stored_secret = ctx.store.resolve_llm_secret(prov)
+                raw_key = str(body.get("api_key") or "").strip() or str(stored_secret.get("api_key") or "")
+                base_url = str(body.get("base_url") or "").strip() or str(stored_secret.get("base_url") or "")
+                cfg = LLMConfig(
+                    provider=prov,
+                    api_key=raw_key,
+                    base_url=base_url,
+                    timeout=12,
+                )
+                res = LLMClient(cfg).list_available_models()
                 self._send_json(200, res)
                 return
 

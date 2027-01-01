@@ -37,6 +37,18 @@ def _account_name(provider: str) -> str:
     return f"llm_api_key:{provider.strip().lower()}"
 
 
+def sanitize_secret(secret: str) -> str:
+    """Strip accidental quotes, zero-width spaces, newlines, or leading 'Bearer ' from pasted keys."""
+    s = (secret or "").replace("\u200b", "").replace("\ufeff", "").strip()
+    if len(s) >= 2 and ((s[0] == s[-1] == '"') or (s[0] == s[-1] == "'")):
+        s = s[1:-1].strip()
+    if s.lower().startswith("bearer "):
+        s = s[7:].strip()
+    # Collapse any stray CR/LF inside pasted keys
+    s = s.replace("\r", "").replace("\n", "").strip()
+    return s
+
+
 # ---------- Windows DPAPI Helpers ----------
 def _dpapi_protect(plaintext: str) -> Optional[str]:
     if sys.platform != "win32":
@@ -53,13 +65,26 @@ def _dpapi_protect(plaintext: str) -> Optional[str]:
         blob_out = DATA_BLOB()
         crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        crypt32.CryptProtectData.argtypes = [
+            ctypes.POINTER(DATA_BLOB),
+            wintypes.LPCWSTR,
+            ctypes.POINTER(DATA_BLOB),
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(DATA_BLOB),
+        ]
+        crypt32.CryptProtectData.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+
         if not crypt32.CryptProtectData(ctypes.byref(blob_in), SERVICE_NAME, None, None, None, 0, ctypes.byref(blob_out)):
             return None
         try:
             encrypted = ctypes.string_at(blob_out.pbData, blob_out.cbData)
             return base64.b64encode(encrypted).decode("ascii")
         finally:
-            kernel32.LocalFree(blob_out.pbData)
+            kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
     except Exception:
         return None
 
@@ -79,13 +104,26 @@ def _dpapi_unprotect(b64_ciphertext: str) -> Optional[str]:
         blob_out = DATA_BLOB()
         crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        crypt32.CryptUnprotectData.argtypes = [
+            ctypes.POINTER(DATA_BLOB),
+            ctypes.POINTER(wintypes.LPWSTR),
+            ctypes.POINTER(DATA_BLOB),
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(DATA_BLOB),
+        ]
+        crypt32.CryptUnprotectData.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+
         if not crypt32.CryptUnprotectData(ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out)):
             return None
         try:
             decrypted = ctypes.string_at(blob_out.pbData, blob_out.cbData)
             return decrypted.decode("utf-8")
         finally:
-            kernel32.LocalFree(blob_out.pbData)
+            kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
     except Exception:
         return None
 
@@ -114,7 +152,7 @@ def save_api_key(provider: str, secret: str) -> bool:
     """Persist an API key in macOS Keychain or Windows DPAPI. Returns True on success."""
     backend = secret_storage_backend()
     acct = _account_name(provider)
-    secret = secret.strip()
+    secret = sanitize_secret(secret)
     if not secret:
         delete_api_key(provider)
         return True

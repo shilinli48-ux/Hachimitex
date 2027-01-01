@@ -79,9 +79,9 @@ cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
   <key>CFBundleIdentifier</key>
   <string>ai.hachimitex.app</string>
   <key>CFBundleVersion</key>
-  <string>0.3.5</string>
+  <string>0.3.6</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3.5</string>
+  <string>0.3.6</string>
   <key>CFBundleExecutable</key>
   <string>Hachimitex</string>
   <key>CFBundleIconFile</key>

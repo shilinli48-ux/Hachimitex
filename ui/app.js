@@ -64,11 +64,12 @@ const state = {
   acState: { open: false, items: [], activeIdx: 0, replaceStart: 0, replaceEnd: 0, kind: "" },
   editorPrefs: { fontSize: 13, tabSize: 2, syntaxHighlight: true, autocomplete: true },
   activeHelpTab: "guide",
-  appVersion: "0.3.5",
+  appVersion: "0.3.6",
   updateInfo: null,
   checkingUpdate: false,
   applyingUpdate: false,
   updateAppliedPendingRestart: false,
+  fetchedModelsByProvider: {},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -119,7 +120,7 @@ async function init() {
   startWindowHeartbeat();
   bindEvents();
   const status = await api("GET", "/api/status");
-  state.appVersion = status.version || "0.3.5";
+  state.appVersion = status.version || "0.3.6";
   if ($("settingsVersionText")) $("settingsVersionText").textContent = `v${state.appVersion}`;
   if ($("updateCurrentVer")) $("updateCurrentVer").textContent = `v${state.appVersion}`;
   state.settings = status.settings;
@@ -181,16 +182,72 @@ function renderEnvBadges(engines, hasPdfRender) {
   }
 }
 
+function renderModelDropdownForProvider(providerId, selectedModel = "", customModelsList = null) {
+  const sel = $("llmModelSelect");
+  const customInput = $("llmModel");
+  if (!sel || !customInput) return;
+
+  const llm = (state.settings && state.settings.llm) || {};
+  const prof = (llm.profiles && llm.profiles[providerId]) || {};
+  const models =
+    Array.isArray(customModelsList) && customModelsList.length
+      ? customModelsList
+      : Array.isArray(state.fetchedModelsByProvider[providerId]) && state.fetchedModelsByProvider[providerId].length
+        ? state.fetchedModelsByProvider[providerId]
+        : Array.isArray(prof.models)
+          ? prof.models
+          : [];
+
+  const targetModel = (selectedModel || prof.model || prof.default_model || "").trim();
+  const optionsHtml = models
+    .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`)
+    .join("");
+  sel.innerHTML = `${optionsHtml}<option value="__custom__">手动输入其他模型名…</option>`;
+
+  const hasExact = targetModel && models.some((m) => m.id === targetModel);
+  if (hasExact) {
+    sel.value = targetModel;
+    customInput.value = targetModel;
+    customInput.classList.add("hidden");
+  } else if (targetModel && providerId !== "demo") {
+    sel.value = "__custom__";
+    customInput.value = targetModel;
+    customInput.classList.remove("hidden");
+  } else if (models.length > 0) {
+    sel.value = models[0].id;
+    customInput.value = models[0].id;
+    customInput.classList.add("hidden");
+  } else {
+    sel.value = "__custom__";
+    customInput.value = "";
+    customInput.classList.toggle("hidden", providerId === "demo");
+  }
+  customInput.placeholder = prof.default_model ? `输入模型 ID（如 ${prof.default_model}）` : "输入自定义模型 ID";
+}
+
+function getSelectedLlmModel() {
+  const sel = $("llmModelSelect");
+  const customInput = $("llmModel");
+  if (!sel) return customInput ? customInput.value.trim() : "";
+  if (sel.value === "__custom__") return customInput ? customInput.value.trim() : "";
+  return sel.value.trim();
+}
+
 function populateProviderFields(providerId) {
   const llm = (state.settings && state.settings.llm) || {};
   const profiles = llm.profiles || {};
   const prof = profiles[providerId] || {};
 
-  $("llmModel").value = prof.model || "";
-  $("llmModel").placeholder = prof.default_model ? `默认：${prof.default_model}` : "模型名称";
+  const isDemo = providerId === "demo";
+  if ($("llmModelRow")) $("llmModelRow").classList.toggle("hidden", isDemo);
+  if ($("llmBaseUrlRow")) $("llmBaseUrlRow").classList.toggle("hidden", isDemo);
+
+  renderModelDropdownForProvider(providerId, prof.model || "");
   $("llmBaseUrl").value = prof.base_url || "";
   $("llmBaseUrl").placeholder = prof.default_base_url || "https://your-proxy.example.com/v1";
   $("llmApiKey").value = "";
+  $("llmApiKey").type = "password";
+  if ($("btnToggleApiKeyVis")) $("btnToggleApiKeyVis").textContent = "显示";
 
   const needsKey = prof.needs_key !== false;
   $("apiKeyRow").classList.toggle("hidden", !needsKey);
@@ -210,7 +267,7 @@ function populateProviderFields(providerId) {
   } else {
     badge.className = "badge badge-muted";
     badge.textContent = "未配置";
-    $("llmApiKey").placeholder = providerId === "gemini" ? "AIza..." : "sk-...";
+    $("llmApiKey").placeholder = providerId === "gemini" ? "AIza..." : providerId === "claude" ? "sk-ant-..." : "sk-...";
     clearBtn.classList.add("hidden");
   }
   const testRes = $("apiTestResult");
@@ -234,7 +291,11 @@ function applySettingsToUI(s) {
   const profiles = llm.profiles || {};
   const curProf = profiles[llm.provider] || {};
   const provLabel = curProf.name || llm.provider || "离线演示";
-  const activeKey = llm.provider === "ollama" || (llm.provider !== "demo" && Boolean(llm.has_key || curProf.has_key));
+  const hasKey = Boolean(llm.has_key || curProf.has_key);
+  const hasCustomUrl = Boolean((llm.base_url || curProf.base_url || "").trim());
+  const activeKey =
+    llm.provider === "ollama" ||
+    (llm.provider === "custom" ? hasKey && hasCustomUrl : llm.provider !== "demo" && hasKey);
   $("apiDot").className = `status-dot dot-badge ${activeKey ? "dot-ok" : "dot-amber"}`;
   const secTag =
     activeKey && llm.key_storage === "keychain"
@@ -248,6 +309,7 @@ function applySettingsToUI(s) {
   $("llmProvider").value = llm.provider || "demo";
   populateProviderFields(llm.provider || "demo");
   $("targetLangSelect").value = comp.target_lang || "auto";
+  if ($("prefTargetLang")) $("prefTargetLang").value = comp.target_lang || "auto";
   if ($("paraTransLang")) $("paraTransLang").value = comp.target_lang || "auto";
 
   if (s.github) {
@@ -4111,19 +4173,86 @@ function bindEvents() {
   $("llmProvider").addEventListener("change", () => {
     populateProviderFields($("llmProvider").value);
   });
+  if ($("llmModelSelect")) {
+    $("llmModelSelect").addEventListener("change", () => {
+      const isCustom = $("llmModelSelect").value === "__custom__";
+      $("llmModel").classList.toggle("hidden", !isCustom);
+      if (isCustom) {
+        if ($("llmModel").value && Array.from($("llmModelSelect").options).some((o) => o.value === $("llmModel").value)) {
+          $("llmModel").value = "";
+        }
+        $("llmModel").focus();
+      } else {
+        $("llmModel").value = $("llmModelSelect").value;
+      }
+    });
+  }
+  if ($("btnFetchModels")) {
+    $("btnFetchModels").addEventListener("click", async () => {
+      const btn = $("btnFetchModels");
+      const box = $("apiTestResult");
+      const prov = $("llmProvider").value;
+      if (prov === "demo") return;
+      const typedKey = $("llmApiKey").value.trim().replace(/^Bearer\s+/i, "").trim();
+      const oldText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "拉取中…";
+      try {
+        const res = await api("POST", "/api/llm/models", {
+          provider: prov,
+          api_key: typedKey,
+          base_url: $("llmBaseUrl").value.trim(),
+        });
+        if (Array.isArray(res.models) && res.models.length > 0) {
+          state.fetchedModelsByProvider[prov] = res.models;
+          renderModelDropdownForProvider(prov, getSelectedLlmModel(), res.models);
+        }
+        if (box && res.message) {
+          box.className = `test-result ${res.ok ? "ok" : "err"}`;
+          box.textContent = res.message;
+          box.classList.remove("hidden");
+        }
+      } catch (err) {
+        if (box) {
+          box.className = "test-result err";
+          box.textContent = `拉取模型列表失败：${err.message}`;
+          box.classList.remove("hidden");
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    });
+  }
+  if ($("btnToggleApiKeyVis")) {
+    $("btnToggleApiKeyVis").addEventListener("click", () => {
+      const inp = $("llmApiKey");
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      $("btnToggleApiKeyVis").textContent = show ? "隐藏" : "显示";
+    });
+  }
   $("btnClearApiKey").addEventListener("click", async () => {
     const prov = $("llmProvider").value;
-    const updated = await api("PUT", "/api/settings", {
-      llm: { provider: prov, clear_api_key: true },
-    });
-    state.settings = updated;
-    applySettingsToUI(updated);
-    populateProviderFields(prov);
-    showToast("已清除该服务商保存的 API Key");
+    try {
+      const updated = await api("PUT", "/api/settings", {
+        llm: { provider: prov, clear_api_key: true, switch_active: false },
+      });
+      state.settings = updated;
+      applySettingsToUI(updated);
+      // Keep the user viewing the provider they just cleared
+      $("llmProvider").value = prov;
+      populateProviderFields(prov);
+      showToast("已清除该服务商保存的 API Key");
+    } catch (err) {
+      showToast(`清除失败：${err.message}`, 3600);
+    }
   });
   $("btnTestApi").addEventListener("click", async () => {
     const btn = $("btnTestApi");
     const box = $("apiTestResult");
+    const prov = $("llmProvider").value;
+    const typedKey = $("llmApiKey").value.trim().replace(/^Bearer\s+/i, "").trim();
     btn.disabled = true;
     btn.textContent = "测试中…";
     box.className = "test-result";
@@ -4131,13 +4260,15 @@ function bindEvents() {
     box.classList.remove("hidden");
     try {
       const res = await api("POST", "/api/llm/test", {
-        provider: $("llmProvider").value,
-        model: $("llmModel").value.trim(),
+        provider: prov,
+        model: getSelectedLlmModel(),
         base_url: $("llmBaseUrl").value.trim(),
-        api_key: $("llmApiKey").value.trim(),
+        api_key: typedKey,
       });
+      const curActiveProv = (state.settings && state.settings.llm && state.settings.llm.provider) || "demo";
+      const needsSaveHint = res.ok && (Boolean(typedKey) || prov !== curActiveProv);
       box.className = `test-result ${res.ok ? "ok" : "err"}`;
-      box.textContent = res.message || (res.ok ? "连接成功" : "连接失败");
+      box.textContent = (res.message || (res.ok ? "连接成功" : "连接失败")) + (needsSaveHint ? "（别忘了点击「保存配置」生效）" : "");
     } catch (err) {
       box.className = "test-result err";
       box.textContent = err.message;
@@ -4147,30 +4278,78 @@ function bindEvents() {
     }
   });
   $("btnSaveApi").addEventListener("click", async () => {
-    const llmPatch = {
-      provider: $("llmProvider").value,
-      model: $("llmModel").value.trim(),
-      base_url: $("llmBaseUrl").value.trim(),
+    const btn = $("btnSaveApi");
+    const box = $("apiTestResult");
+    const prov = $("llmProvider").value;
+    const model = prov === "demo" ? "" : getSelectedLlmModel();
+    const baseUrl = $("llmBaseUrl").value.trim();
+    const typedKey = $("llmApiKey").value.trim().replace(/^Bearer\s+/i, "").trim();
+    const prof = (state.settings && state.settings.llm && state.settings.llm.profiles && state.settings.llm.profiles[prov]) || {};
+    const needsKey = prof.needs_key !== false;
+
+    const showApiErr = (msg, focusEl = null) => {
+      if (box) {
+        box.className = "test-result err";
+        box.textContent = msg;
+        box.classList.remove("hidden");
+      }
+      if (focusEl) focusEl.focus();
     };
-    const typedKey = $("llmApiKey").value.trim();
+
+    if (prov !== "demo" && $("llmModelSelect") && $("llmModelSelect").value === "__custom__" && !model) {
+      showApiErr("请输入自定义模型名称（或从上方下拉列表直接选择一个推荐模型）", $("llmModel"));
+      return;
+    }
+
+    if (needsKey && !typedKey && !prof.has_key) {
+      showApiErr("请先填入该服务商的 API Key（或切换回「离线学术演示 / Ollama 本地模型」）", $("llmApiKey"));
+      return;
+    }
+    if (prov === "custom" && !baseUrl) {
+      showApiErr("请填写自定义接口的 API Base URL（通常以 /v1 结尾）", $("llmBaseUrl"));
+      return;
+    }
+    if (typedKey) {
+      if (prov === "gemini" && typedKey.startsWith("sk-")) {
+        showApiErr("检测到你粘贴的是 sk-... 格式密钥，但当前选择了 Google Gemini（Gemini 密钥通常以 AIza 开头）", $("llmProvider"));
+        return;
+      }
+      if (["deepseek", "openai", "siliconflow", "openrouter"].includes(prov) && typedKey.startsWith("AIza")) {
+        showApiErr("检测到你粘贴的是 Google Gemini 密钥（AIza...），请先把「服务提供商」切换为 Google Gemini", $("llmProvider"));
+        return;
+      }
+      if (prov !== "claude" && typedKey.startsWith("sk-ant-")) {
+        showApiErr("检测到你粘贴的是 Anthropic Claude 密钥（sk-ant-...），请先把「服务提供商」切换为 Anthropic Claude", $("llmProvider"));
+        return;
+      }
+    }
+
+    const llmPatch = { provider: prov, model, base_url: baseUrl };
     if (typedKey) llmPatch.api_key = typedKey;
 
-    const updated = await api("PUT", "/api/settings", {
-      llm: llmPatch,
-      compiler: {
-        target_lang: $("targetLangSelect").value,
-      },
-    });
-    state.settings = updated;
-    applySettingsToUI(updated);
-    closeModal("modalApi");
-    const kcNote =
-      updated.llm && updated.llm.key_storage === "keychain"
-        ? "（Key 已存入 macOS 钥匙串）"
-        : updated.llm && updated.llm.key_storage === "dpapi"
-          ? "（Key 已通过 Windows DPAPI 加密）"
-          : "";
-    showToast(`API 配置已保存${kcNote}`);
+    btn.disabled = true;
+    try {
+      const updated = await api("PUT", "/api/settings", {
+        llm: llmPatch,
+        compiler: {
+          target_lang: $("targetLangSelect").value,
+        },
+      });
+      state.settings = updated;
+      applySettingsToUI(updated);
+      closeModal("modalApi");
+      const kcNote =
+        updated.llm && updated.llm.key_storage === "keychain"
+          ? "（Key 已存入 macOS 钥匙串）"
+          : updated.llm && updated.llm.key_storage === "dpapi"
+            ? "（Key 已通过 Windows DPAPI 加密）"
+            : "";
+      showToast(`API 配置已保存${kcNote}`);
+    } catch (err) {
+      showApiErr(`保存失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   // GitHub Login, Auto-Create Repo, Cloud Library & Snapshots Modal
@@ -5094,7 +5273,7 @@ function renderUpdateModal(errorMsg = "") {
   const btnRelaunch = $("btnRelaunchAfterUpdate");
   if (!curEl || !latEl || !badgeEl || !msgEl) return;
 
-  curEl.textContent = `v${state.appVersion || "0.3.5"}`;
+  curEl.textContent = `v${state.appVersion || "0.3.6"}`;
   if (btnCheck) btnCheck.disabled = state.checkingUpdate || state.applyingUpdate;
 
   if (state.checkingUpdate) {

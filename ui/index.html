@@ -491,20 +491,25 @@
           <label>服务提供商
             <select id="llmProvider">
               <option value="demo">离线学术演示（免 Key）</option>
-              <option value="deepseek">DeepSeek (deepseek-chat)</option>
-              <option value="siliconflow">硅基流动 SiliconFlow (Qwen2.5)</option>
-              <option value="gemini">Google Gemini (gemini-2.5-flash)</option>
-              <option value="openai">OpenAI (gpt-4o-mini)</option>
-              <option value="claude">Anthropic Claude (claude-3-5-sonnet)</option>
-              <option value="openrouter">OpenRouter (多模型聚合)</option>
+              <option value="deepseek">DeepSeek</option>
+              <option value="siliconflow">硅基流动 SiliconFlow</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="openai">OpenAI</option>
+              <option value="claude">Anthropic Claude</option>
+              <option value="openrouter">OpenRouter（多模型聚合）</option>
               <option value="ollama">Ollama 本地模型（完全离线）</option>
               <option value="custom">自定义 OpenAI 兼容接口</option>
             </select>
           </label>
-          <label>模型名称（留空使用默认）
-            <input id="llmModel" type="text" placeholder="deepseek-chat" />
-          </label>
-          <label>API Base URL（留空使用官方默认）
+          <div id="llmModelRow" class="form-field">
+            <div class="field-label-row">
+              <span>具体模型</span>
+              <button id="btnFetchModels" type="button" class="link-btn-accent" data-tip="在线拉取该服务商最新可用模型（Ollama 自动读取本机已下载模型）">拉取最新模型列表</button>
+            </div>
+            <select id="llmModelSelect"></select>
+            <input id="llmModel" class="hidden" type="text" placeholder="输入自定义模型 ID，例如 deepseek-chat" style="margin-top:6px;" autocomplete="off" spellcheck="false" />
+          </div>
+          <label id="llmBaseUrlRow">API Base URL（留空使用官方默认）
             <input id="llmBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" />
           </label>
           <div id="apiKeyRow" class="form-field">
@@ -513,7 +518,10 @@
               <span id="apiKeyStatusBadge" class="badge badge-muted">未配置</span>
               <button id="btnClearApiKey" type="button" class="link-btn hidden">清除已存 Key</button>
             </div>
-            <input id="llmApiKey" type="password" placeholder="sk-... 或 AIza..." autocomplete="off" />
+            <div class="input-with-btn">
+              <input id="llmApiKey" type="password" placeholder="sk-... 或 AIza..." autocomplete="off" spellcheck="false" />
+              <button id="btnToggleApiKeyVis" type="button" class="btn btn-xs btn-subtle" aria-label="显示或隐藏 API Key">显示</button>
+            </div>
           </div>
           <label>默认段落翻译方向
             <select id="targetLangSelect">
@@ -1007,7 +1015,7 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.3.5</span></div>
+                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.3.6</span></div>
                 <div class="setting-sub">仅拉取约 150 KB 增量代码包，1 秒升级，无需重新下载完整安装包</div>
               </div>
               <button id="btnCheckUpdateFromSettings" type="button" class="btn btn-tinted">检查更新</button>
@@ -1125,7 +1133,7 @@
         <div class="update-ver-card">
           <div class="update-ver-col">
             <span class="update-ver-label">当前版本</span>
-            <strong id="updateCurrentVer" class="update-ver-num">v0.3.5</strong>
+            <strong id="updateCurrentVer" class="update-ver-num">v0.3.6</strong>
           </div>
           <span class="update-ver-arrow">→</span>
           <div class="update-ver-col">
