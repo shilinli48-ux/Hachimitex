@@ -52,6 +52,8 @@ const state = {
   lastParaTranslation: null,
   paraTransHistory: [],
   translatingPara: false,
+  paraTransRenderMath: true,
+  paraTransExpanded: false,
   github: null,
   ghRepos: [],
   currentGitStatus: null,
@@ -64,7 +66,7 @@ const state = {
   acState: { open: false, items: [], activeIdx: 0, replaceStart: 0, replaceEnd: 0, kind: "" },
   editorPrefs: { fontSize: 13, tabSize: 2, syntaxHighlight: true, autocomplete: true },
   activeHelpTab: "guide",
-  appVersion: "0.3.6",
+  appVersion: "0.3.7",
   updateInfo: null,
   checkingUpdate: false,
   applyingUpdate: false,
@@ -120,7 +122,7 @@ async function init() {
   startWindowHeartbeat();
   bindEvents();
   const status = await api("GET", "/api/status");
-  state.appVersion = status.version || "0.3.6";
+  state.appVersion = status.version || "0.3.7";
   if ($("settingsVersionText")) $("settingsVersionText").textContent = `v${state.appVersion}`;
   if ($("updateCurrentVer")) $("updateCurrentVer").textContent = `v${state.appVersion}`;
   state.settings = status.settings;
@@ -2495,6 +2497,13 @@ async function translateParagraph({
   }
 }
 
+function renderTexRichText(text) {
+  if (window.HachimitexMath && typeof window.HachimitexMath.renderLatexProse === "function") {
+    return window.HachimitexMath.renderLatexProse(text);
+  }
+  return escapeHtml(text);
+}
+
 function renderParaTransCard(item) {
   const lineTag = item.start_line === item.end_line ? `L${item.start_line}` : `L${item.start_line}–${item.end_line}`;
   const langTag = `${item.src_lang.toUpperCase()} → ${item.tgt_lang.toUpperCase()}`;
@@ -2514,8 +2523,23 @@ function renderParaTransCard(item) {
     noteEl.classList.add("hidden");
   }
 
-  $("paraTransResult").textContent = item.translated;
-  $("paraTransOrig").textContent = item.source;
+  const resEl = $("paraTransResult");
+  const origEl = $("paraTransOrig");
+  const renderMath = state.paraTransRenderMath !== false;
+  resEl.classList.toggle("is-raw", !renderMath);
+  origEl.classList.toggle("is-raw", !renderMath);
+  if (renderMath) {
+    resEl.innerHTML = renderTexRichText(item.translated);
+    origEl.innerHTML = renderTexRichText(item.source);
+  } else {
+    resEl.textContent = item.translated;
+    origEl.textContent = item.source;
+  }
+  const toggleBtn = $("btnToggleParaMath");
+  if (toggleBtn) {
+    toggleBtn.textContent = renderMath ? "公式视图" : "源码视图";
+    toggleBtn.className = `btn btn-xs ${renderMath ? "btn-tinted" : "btn-subtle"}`;
+  }
 }
 
 function renderParaTransHistory() {
@@ -2540,8 +2564,8 @@ function renderParaTransHistory() {
           <span>保护 ${h.placeholders_protected} 处公式/引用</span>
           <span>${h.cached ? "缓存" : escapeHtml(h.mode)}</span>
         </div>
-        <div class="seg-text">${escapeHtml(h.source)}</div>
-        <div class="seg-text tgt">${escapeHtml(h.translated)}</div>
+        <div class="seg-text">${renderTexRichText(h.source)}</div>
+        <div class="seg-text tgt">${renderTexRichText(h.translated)}</div>
       </div>`
     )
     .join("");
@@ -3952,6 +3976,20 @@ function bindEvents() {
 
   // Floating Paragraph Translation Card controls
   $("btnCloseParaTrans").addEventListener("click", closeParaTransCard);
+  if ($("btnToggleParaMath")) {
+    $("btnToggleParaMath").addEventListener("click", () => {
+      state.paraTransRenderMath = !state.paraTransRenderMath;
+      if (state.lastParaTranslation) renderParaTransCard(state.lastParaTranslation);
+    });
+  }
+  if ($("btnExpandParaTrans")) {
+    $("btnExpandParaTrans").addEventListener("click", () => {
+      state.paraTransExpanded = !state.paraTransExpanded;
+      const card = $("paraTransCard");
+      if (card) card.classList.toggle("expanded", state.paraTransExpanded);
+      $("btnExpandParaTrans").dataset.tip = state.paraTransExpanded ? "还原默认大小" : "放大译文窗";
+    });
+  }
   $("paraTransLang").addEventListener("change", () => {
     const last = state.lastParaTranslation;
     if (last && last.file === state.currentFile) {
@@ -3977,20 +4015,6 @@ function bindEvents() {
       showToast("已复制段落译文到剪贴板");
     } catch {
       showToast("复制失败，请手动框选译文复制");
-    }
-  });
-  $("btnReplaceParaTrans").addEventListener("click", () => {
-    const last = state.lastParaTranslation;
-    if (!last || last.file !== state.currentFile) return;
-    const editorVal = $("codeEditor").value;
-    // Verify original span still matches to avoid corrupting if user already edited
-    if (editorVal.slice(last.start, last.end) === last.source) {
-      applyTextPatch(last.start, last.end, last.translated);
-      selectSpanInEditor(last.start, last.start + last.translated.length, { flash: true });
-      closeParaTransCard();
-      showToast("✅ 已将译文替换到编辑器选中段");
-    } else {
-      showToast("原文已发生改动，请重新 ⌥+点击该段后再替换", 3200);
     }
   });
 
@@ -5273,7 +5297,7 @@ function renderUpdateModal(errorMsg = "") {
   const btnRelaunch = $("btnRelaunchAfterUpdate");
   if (!curEl || !latEl || !badgeEl || !msgEl) return;
 
-  curEl.textContent = `v${state.appVersion || "0.3.6"}`;
+  curEl.textContent = `v${state.appVersion || "0.3.7"}`;
   if (btnCheck) btnCheck.disabled = state.checkingUpdate || state.applyingUpdate;
 
   if (state.checkingUpdate) {

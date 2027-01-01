@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.6)"
+        description: "Release tag (e.g. v0.3.7)"
         required: true
-        default: "v0.3.6"
+        default: "v0.3.7"
 
 permissions:
   contents: write
@@ -25,7 +25,7 @@ jobs:
       - name: Verify Python & JS syntax
         run: |
           python3 -m compileall -q engine desktop
-          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); print("JS_OK");'
+          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/math_render.js"); checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); print("JS_OK");'
 
       - name: Download & combine Universal Tectonic engine (arm64 + x86_64)
         run: |
@@ -178,6 +178,7 @@ jobs:
           - **Windows (64位绿色便携版)**：下载 `Hachimitex-Windows-x64.zip`，解压到任意目录后双击 `Hachimitex.exe` 即可直接编译出 PDF（已内置 **Tectonic** 编译引擎 + **PyMuPDF** 高清分页渲染 + **纯 Python SyncTeX** 双向跳转，彻底免安装配置；如需完全离线编译复杂中文/学位模板，也支持自动识别本机 MiKTeX / TeX Live）。
 
           ### 核心特性
+          - **段落互译离线公式渲染 & 大视野浮窗**：内置零依赖 MathML 渲染引擎，译文与原文中直接清晰显示行内/行间数学公式、分式、根号、求和积分、矩阵与引用标签；浮窗空间大幅扩容并支持一键展开与公式/源码切换，移除易误触的一键替换按钮
           - **二级联动模型选择 & API 绑定加固**：选定服务商（DeepSeek / Gemini / 硅基流动 / OpenAI / Claude / OpenRouter / Ollama）后直接下拉挑选具体模型，支持一键在线拉取最新可用模型与本机 Ollama 模型；修复 Windows 64 位 DPAPI 加密与跨服务商配置隔离，自动清洗误粘前缀与路径，支持密钥显隐与错选服务商拦截
           - **内置检查更新 & 秒级增量热更新**：支持在设置/帮助/菜单栏一键检查更新，小版本升级仅需拉取约 **285 KB** 的 `Hachimitex-HotUpdate.zip`，1 秒完成并保留全部本地项目、API Key 与登录状态，无需重新下载完整安装包
           - **Overleaf 式云端 + 本机统一论文库（`⌘O`）**：登录 GitHub 后跨 Mac / Windows 直接看到所有云端论文，一键拉取打开（即使 Windows 未装 Git 也可自动下载源码包）

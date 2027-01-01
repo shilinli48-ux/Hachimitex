@@ -460,6 +460,8 @@ class LLMClient:
     @staticmethod
     def _clean_api_key(raw_key: str) -> str:
         k = (raw_key or "").replace("\u200b", "").replace("\ufeff", "").strip()
+        if len(k) >= 2 and ((k[0] == k[-1] == '"') or (k[0] == k[-1] == "'")):
+            k = k[1:-1].strip()
         if k.lower().startswith("bearer "):
             k = k[7:].strip()
         return k.replace("\r", "").replace("\n", "").strip()
@@ -595,6 +597,9 @@ class LLMClient:
         base = self.config.effective_base_url()
         if provider != "ollama" and not clean_key:
             return {"ok": True, "source": "preset", "models": preset_models, "message": "填入 API Key 后可在线拉取该账号全部可用模型"}
+        mismatch = self._detect_key_mismatch_hint(provider, clean_key)
+        if mismatch:
+            return {"ok": False, "source": "preset", "models": preset_models, "message": mismatch}
         if not base:
             return {"ok": False, "source": "preset", "models": preset_models, "message": "请先填写 API Base URL"}
 
