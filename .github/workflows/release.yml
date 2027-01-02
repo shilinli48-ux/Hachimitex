@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.5.0)"
+        description: "Release tag (e.g. v0.6.0)"
         required: true
-        default: "v0.5.0"
+        default: "v0.6.0"
 
 permissions:
   contents: write
@@ -25,7 +25,7 @@ jobs:
       - name: Verify Python & JS syntax
         run: |
           python3 -m compileall -q engine desktop
-          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/math_render.js"); checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); checkSyntax("ui/pro_features.js"); checkSyntax("ui/ai_agent.js"); checkSyntax("ui/math_studio.js"); print("JS_OK");'
+          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/math_render.js"); checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); checkSyntax("ui/pro_features.js"); checkSyntax("ui/ai_agent.js"); checkSyntax("ui/math_studio.js"); checkSyntax("ui/collab.js"); print("JS_OK");'
 
       - name: Download & combine Universal Tectonic engine (arm64 + x86_64)
         run: |
@@ -213,25 +213,17 @@ jobs:
             > 首次打开如遇 macOS 未签名拦截，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行 `xattr -cr /Applications/Hachimitex.app`。
           - **Windows (64位压缩包)**：下载 `Hachimitex-Windows-x64.zip`，解压到任意目录后双击 `Hachimitex.exe` 即可直接编译出 PDF（已内置 **Tectonic** 编译引擎 + **PyMuPDF** 高清分页渲染 + **纯 Python SyncTeX** 双向跳转，彻底免安装配置；如需完全离线编译复杂中文/学位模板，也支持自动识别本机 MiKTeX / TeX Live）。
 
-          ### v0.5.0 更新：数学写作工作台深度升级、PDF 页内搜索与框选问 AI、一键导出 Word (.docx)
-          - **跨文件 `\ref` / `\eqref` / `\cite` 智能补全与悬停窥视**：
-            - 自动扫描全项目 `.tex` 与 `.bib`，输入 `\ref{` / `\eqref{` / `\cite{` 时实时联想并附带定理/公式摘要与作者年份
-            - 光标停在 `\ref` / `\eqref` / `\cite` 上即时浮窗窥视对应定理、公式（离线 MathML 渲染）或完整文献卡片，一键跳转定义处
-          - **数学编辑器深度增强：自动闭合、配对高亮、节/理双大纲与长证明折叠**：
-            - 输入 `(` `[` `{` `$` 自动闭合，`\begin{env}` 回车自动配对 `\end{env}`，光标处实时高亮配对括号
-            - 左侧大纲新增「节 / 理」双视图，一键切换章节结构与全部定理 / 引理 / 命题 / 定义索引
-            - 支持可逆折叠长 `\begin{proof}...\end{proof}` 块，长篇证明结构一目了然
-          - **全论文数学符号表、冲突检测与数学模式安全重命名**：
-            - 自动提取全项目 `\newcommand` / `\DeclareMathOperator` 与高频数学符号，标记重复宏、未使用宏及跨章节符号重定义冲突，并一键生成 `booktabs` 符号表代码
-            - 数学模式安全重命名仅作用于 `$...$` / `equation` / `align` 等数学区域且严格匹配词边界，绝不误伤正文英文单词、注释或 `\label`/`\ref`（应用前自动备份快照）
-          - **多页手写推导 / 黑板照片转 `theorem + proof + align` 与推导核查**：
-            - 视觉识别支持一次拖入多页手写推导或黑板照片，输出结构化 `theorem + proof + align` 代码，并可同时输出逐步推导逻辑核查报告
-          - **PDF 页内全文高亮搜索 & 框选区域问 AI**：
-            - macOS 原生 PDFKit（`pdfrender --search`）与 Windows PyMuPDF 精准定位并在 PDF 上高亮匹配框
-            - 点击框选图标或 `⇧+拖拽` PDF 任意公式/定理/证明区域，自动裁切高清图并联动 SyncTeX 对应源码发送给 AI 助手
-          - **一键导出 Word `.docx`、Tectonic 实时进度与可选 macOS 公证**：
-            - 支持一键导出 `.docx`（优先调用 Pandoc 生成 Word 原生 OMML 公式，未装 Pandoc 时自动回退内置纯 Python 零依赖生成器）
-            - 首次编译使用 Tectonic 自动下载宏包时，状态栏实时显示正在缓存的宏包名称与计数；构建与发布脚本新增可选 Apple Developer ID 签名与公证钩子（详见 `docs/MACOS_NOTARIZATION.md`）
+          ### v0.6.0 更新：基于 GitHub 的单篇论文隐私协作、协同编译、可视化冲突合并与批注同步
+          - **单篇论文独立私有协作库（个人空间零暴露）**：
+            - 个人草稿继续留在唯一私有库 `hachimitex-workspace`；对任意论文点击顶栏「共享与协同」图标，即可为**本篇论文**单独创建私有协作库（`hachimitex-collab-*`），自动拆出隔离、绝不暴露个人空间内的其他论文
+            - 复用现有 GitHub 登录权限（无需重授权，依然**绝不扫描**用户其他代码库）；支持按 GitHub 用户名邀请「共同编辑 / 仅审阅」、撤回邀请、移除协作者；受邀合作者在软件内点「接受并打开」即可一键克隆并编译
+          - **后台感知更新 + 一键拉取合并并重编 PDF**：
+            - 后台低频检测远端新提交（不产生冗余 commit）；发现合作者更新时顶栏显示轻量提示胶囊，点击一键拉取合并并自动触发本机免费高速编译刷新 PDF
+          - **可视化分块冲突合并（绝不把 `<<<<<<< HEAD` 裸扔进编辑器）**：
+            - 不同文件或不同段落自动无感 3-way 合并；若合作者修改了同一段落，自动弹出可视化分块合并面板，每块支持一键选择「保留我的 / 采纳合作者 / 合并（我在前）/ 合并（对方在前）」，并支持随时安全取消合并，确认后自动提交并重编 PDF
+          - **非侵入批注互通 & 合作者改动 `latexdiff` 对比 PDF**：
+            - 协作项目批注自动镜像至 `.hachimitex/comments.json`（记录 `@作者`、并发时自动 JSON 合并、不污染 `.tex` 源码，导出 arXiv `.zip` 时自动剔除）
+            - 协作动态列表展示每次提交作者与改动文件，支持一键编译该次合作者改动的红删蓝增 `latexdiff` 对比 PDF
           - **秒级增量热更新**：已装 `v0.3.5+` 老版本直接在软件内点「检查更新」，1 秒拉取 `Hachimitex-HotUpdate.zip` 即可原地升级，所有本地论文、API Key 与 GitHub 登录状态自动保留。
           EOF
 

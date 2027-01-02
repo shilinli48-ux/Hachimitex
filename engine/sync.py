@@ -33,6 +33,7 @@ from .github_sync import (
     GitHubClient,
     build_github_git_env,
     detect_local_gh_cli,
+    parse_github_owner_repo,
     sanitize_repo_name,
 )
 from .keychain import (
@@ -189,11 +190,18 @@ class WorkspaceStore:
                     line INTEGER NOT NULL DEFAULT 1,
                     quote TEXT NOT NULL DEFAULT '',
                     note TEXT NOT NULL,
+                    author TEXT NOT NULL DEFAULT '',
                     resolved INTEGER NOT NULL DEFAULT 0,
-                    created_at REAL NOT NULL
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL DEFAULT 0
                 );
                 """
             )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(project_comments)").fetchall()}
+            if "author" not in cols:
+                conn.execute("ALTER TABLE project_comments ADD COLUMN author TEXT NOT NULL DEFAULT ''")
+            if "updated_at" not in cols:
+                conn.execute("ALTER TABLE project_comments ADD COLUMN updated_at REAL NOT NULL DEFAULT 0")
             conn.commit()
 
     # ---------- Settings & Secure Per-Provider BYOK Profiles ----------
@@ -774,10 +782,164 @@ class WorkspaceStore:
         return {"ok": True, "id": template_id}
 
     # ---------- Non-Intrusive Project Comments & TODOs (Never pollutes .tex files!) ----------
-    def list_comments(self, project_id: str) -> List[Dict[str, object]]:
+    def _comments_sync_file(self, project_id: str) -> Optional[Path]:
+        proj = self.get_project(project_id)
+        if not proj:
+            return None
+        pdir = Path(str(proj["path"]))
+        if not pdir.is_dir():
+            return None
+        return pdir / ".hachimitex" / "comments.json"
+
+    def _should_mirror_comments_file(self, project_id: str) -> bool:
+        proj = self.get_project(project_id)
+        if not proj:
+            return False
+        pdir = Path(str(proj["path"]))
+        if not pdir.is_dir():
+            return False
+        if (pdir / ".hachimitex" / "comments.json").is_file():
+            return True
+        # Mirror automatically for git-backed / collaboration projects so co-authors share comments
+        return (pdir / ".git").exists() or bool(self._workspace_folder_of(pdir))
+
+    def export_comments_json(self, project_id: str, tombstones: Optional[Dict[str, float]] = None) -> Optional[Path]:
+        """Mirror SQLite comments into `<project>/.hachimitex/comments.json` (excluded from .tex and arXiv .zip)."""
+        cfile = self._comments_sync_file(project_id)
+        if cfile is None:
+            return None
+        existing_deleted: Dict[str, float] = {}
+        if cfile.is_file():
+            try:
+                old_data = json.loads(cfile.read_text(encoding="utf-8"))
+                if isinstance(old_data, dict) and isinstance(old_data.get("deleted"), dict):
+                    for k, v in old_data["deleted"].items():
+                        existing_deleted[str(k)] = float(v or 0)
+            except Exception:
+                pass
+        if tombstones:
+            for k, v in tombstones.items():
+                existing_deleted[str(k)] = max(existing_deleted.get(str(k), 0.0), float(v or time.time()))
+
+        rows = self.list_comments(project_id, sync_from_disk=False)
+        for r in rows:
+            cid = str(r["id"])
+            if cid in existing_deleted and float(r.get("updated_at") or r.get("created_at") or 0) > existing_deleted[cid]:
+                existing_deleted.pop(cid, None)
+
+        payload = {
+            "version": 1,
+            "comments": [
+                {
+                    "id": str(r["id"]),
+                    "file_path": str(r["file_path"]),
+                    "line": int(r["line"] or 1),
+                    "quote": str(r.get("quote") or ""),
+                    "note": str(r.get("note") or ""),
+                    "author": str(r.get("author") or ""),
+                    "resolved": bool(r.get("resolved")),
+                    "created_at": float(r.get("created_at") or 0),
+                    "updated_at": float(r.get("updated_at") or r.get("created_at") or 0),
+                }
+                for r in rows
+            ],
+            "deleted": existing_deleted,
+        }
+        cfile.parent.mkdir(parents=True, exist_ok=True)
+        cfile.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return cfile
+
+    def sync_comments_from_disk(self, project_id: str) -> Dict[str, int]:
+        """Merge `<project>/.hachimitex/comments.json` into SQLite (union + last-write-wins + tombstones)."""
+        cfile = self._comments_sync_file(project_id)
+        if cfile is None or not cfile.is_file():
+            return {"imported": 0, "updated": 0, "deleted": 0}
+        try:
+            data = json.loads(cfile.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            return {"imported": 0, "updated": 0, "deleted": 0}
+        if not isinstance(data, dict):
+            return {"imported": 0, "updated": 0, "deleted": 0}
+
+        disk_comments = data.get("comments") if isinstance(data.get("comments"), list) else []
+        disk_deleted = data.get("deleted") if isinstance(data.get("deleted"), dict) else {}
+
+        imported = 0
+        updated = 0
+        deleted = 0
+
+        with self._conn() as conn:
+            cur_rows = conn.execute(
+                "SELECT id, file_path, line, quote, note, author, resolved, created_at, updated_at "
+                "FROM project_comments WHERE project_id = ?",
+                (project_id,),
+            ).fetchall()
+            local_by_id = {str(r["id"]): dict(r) for r in cur_rows}
+
+            for del_id, del_ts_raw in disk_deleted.items():
+                cid = str(del_id)
+                del_ts = float(del_ts_raw or 0)
+                loc = local_by_id.get(cid)
+                if loc and del_ts >= float(loc.get("updated_at") or loc.get("created_at") or 0):
+                    conn.execute("DELETE FROM project_comments WHERE id = ? AND project_id = ?", (cid, project_id))
+                    local_by_id.pop(cid, None)
+                    deleted += 1
+
+            for item in disk_comments:
+                if not isinstance(item, dict) or not item.get("id") or not str(item.get("note") or "").strip():
+                    continue
+                cid = str(item["id"])
+                c_ts = float(item.get("updated_at") or item.get("created_at") or 0)
+                if cid in disk_deleted and float(disk_deleted.get(cid) or 0) >= c_ts:
+                    continue
+                loc = local_by_id.get(cid)
+                if loc is None:
+                    conn.execute(
+                        "INSERT INTO project_comments "
+                        "(id, project_id, file_path, line, quote, note, author, resolved, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            cid,
+                            project_id,
+                            str(item.get("file_path") or "main.tex"),
+                            max(1, int(item.get("line") or 1)),
+                            str(item.get("quote") or "")[:200],
+                            str(item.get("note") or "")[:1000],
+                            str(item.get("author") or "")[:80],
+                            1 if item.get("resolved") else 0,
+                            float(item.get("created_at") or c_ts or time.time()),
+                            c_ts or time.time(),
+                        ),
+                    )
+                    imported += 1
+                else:
+                    loc_ts = float(loc.get("updated_at") or loc.get("created_at") or 0)
+                    if c_ts > loc_ts:
+                        conn.execute(
+                            "UPDATE project_comments SET file_path = ?, line = ?, quote = ?, note = ?, "
+                            "author = ?, resolved = ?, updated_at = ? WHERE id = ? AND project_id = ?",
+                            (
+                                str(item.get("file_path") or loc["file_path"]),
+                                max(1, int(item.get("line") or loc["line"])),
+                                str(item.get("quote") or "")[:200],
+                                str(item.get("note") or loc["note"])[:1000],
+                                str(item.get("author") or loc.get("author") or "")[:80],
+                                1 if item.get("resolved") else 0,
+                                c_ts,
+                                cid,
+                                project_id,
+                            ),
+                        )
+                        updated += 1
+            conn.commit()
+        return {"imported": imported, "updated": updated, "deleted": deleted}
+
+    def list_comments(self, project_id: str, sync_from_disk: bool = True) -> List[Dict[str, object]]:
+        if sync_from_disk:
+            self.sync_comments_from_disk(project_id)
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT id, project_id, file_path, line, quote, note, resolved, created_at "
+                "SELECT id, project_id, file_path, line, quote, note, author, resolved, created_at, updated_at "
                 "FROM project_comments WHERE project_id = ? ORDER BY resolved ASC, created_at DESC",
                 (project_id,),
             ).fetchall()
@@ -788,19 +950,45 @@ class WorkspaceStore:
                 out.append(d)
             return out
 
-    def add_comment(self, project_id: str, file_path: str, line: int, quote: str, note: str) -> Dict[str, object]:
+    def add_comment(
+        self,
+        project_id: str,
+        file_path: str,
+        line: int,
+        quote: str,
+        note: str,
+        author: str = "",
+    ) -> Dict[str, object]:
         clean_note = (note or "").strip()
         if not clean_note:
             raise ValueError("批注内容不能为空")
+        clean_author = (author or "").strip()
+        if not clean_author:
+            gh = self.get_github_status(include_gh_cli=False)
+            if gh.get("logged_in") and gh.get("login"):
+                clean_author = str(gh["login"])
         cid = f"cmt_{int(time.time() * 1000)}_{os.urandom(2).hex()}"
         now = time.time()
         with self._conn() as conn:
             conn.execute(
-                "INSERT INTO project_comments (id, project_id, file_path, line, quote, note, resolved, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
-                (cid, project_id, (file_path or "main.tex").strip(), max(1, int(line or 1)), (quote or "")[:200], clean_note[:1000], now),
+                "INSERT INTO project_comments "
+                "(id, project_id, file_path, line, quote, note, author, resolved, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                (
+                    cid,
+                    project_id,
+                    (file_path or "main.tex").strip(),
+                    max(1, int(line or 1)),
+                    (quote or "")[:200],
+                    clean_note[:1000],
+                    clean_author[:80],
+                    now,
+                    now,
+                ),
             )
             conn.commit()
+        if self._should_mirror_comments_file(project_id):
+            self.export_comments_json(project_id)
         return {
             "id": cid,
             "project_id": project_id,
@@ -808,11 +996,14 @@ class WorkspaceStore:
             "line": max(1, int(line or 1)),
             "quote": (quote or "")[:200],
             "note": clean_note[:1000],
+            "author": clean_author[:80],
             "resolved": False,
             "created_at": now,
+            "updated_at": now,
         }
 
     def toggle_comment(self, project_id: str, comment_id: str) -> Dict[str, object]:
+        now = time.time()
         with self._conn() as conn:
             row = conn.execute(
                 "SELECT resolved FROM project_comments WHERE id = ? AND project_id = ?",
@@ -821,14 +1012,19 @@ class WorkspaceStore:
             if not row:
                 raise ValueError("批注不存在")
             nxt = 0 if row["resolved"] else 1
-            conn.execute("UPDATE project_comments SET resolved = ? WHERE id = ?", (nxt, comment_id))
+            conn.execute("UPDATE project_comments SET resolved = ?, updated_at = ? WHERE id = ?", (nxt, now, comment_id))
             conn.commit()
+        if self._should_mirror_comments_file(project_id):
+            self.export_comments_json(project_id)
         return {"ok": True, "id": comment_id, "resolved": bool(nxt)}
 
     def delete_comment(self, project_id: str, comment_id: str) -> Dict[str, object]:
+        now = time.time()
         with self._conn() as conn:
             conn.execute("DELETE FROM project_comments WHERE id = ? AND project_id = ?", (comment_id, project_id))
             conn.commit()
+        if self._should_mirror_comments_file(project_id):
+            self.export_comments_json(project_id, tombstones={comment_id: now})
         return {"ok": True, "id": comment_id}
 
     def get_snapshot_files(self, project_id: str, snapshot_id: str) -> Dict[str, str]:
@@ -842,23 +1038,42 @@ class WorkspaceStore:
             data = json.loads(row["files_json"])
             return data if isinstance(data, dict) else {}
 
-    def git_list_commits(self, project_id: str, limit: int = 20) -> List[Dict[str, str]]:
+    def git_list_commits(self, project_id: str, limit: int = 20, include_files: bool = False) -> List[Dict[str, object]]:
         proj = self.get_project(project_id)
         if not proj or not find_git_bin():
             return []
         proj_dir = Path(str(proj["path"]))
         ws_folder = self._workspace_folder_of(proj_dir)
-        args = ["log", f"-{max(1, min(50, limit))}", "--format=%H|%h|%s|%cr"]
+        args = ["log", f"-{max(1, min(50, limit))}", "--format=%H\x1f%h\x1f%an\x1f%ae\x1f%s\x1f%cr"]
+        if include_files:
+            args.append("--name-only")
         if ws_folder:
             args.extend(["--", "."])
         proc = self._run_git(proj_dir, args)
         if proc.returncode != 0:
             return []
-        out: List[Dict[str, str]] = []
+        out: List[Dict[str, object]] = []
+        current: Optional[Dict[str, object]] = None
         for ln in (proc.stdout or "").splitlines():
-            parts = ln.split("|", 3)
-            if len(parts) == 4:
-                out.append({"sha": parts[0], "short": parts[1], "message": parts[2], "ago": parts[3]})
+            if "\x1f" in ln:
+                parts = ln.split("\x1f", 5)
+                if len(parts) == 6:
+                    current = {
+                        "sha": parts[0],
+                        "short": parts[1],
+                        "hash": parts[1],
+                        "author": parts[2],
+                        "email": parts[3],
+                        "message": parts[4],
+                        "ago": parts[5],
+                        "relative": parts[5],
+                        "files": [],
+                    }
+                    out.append(current)
+            elif include_files and current is not None and ln.strip():
+                flist = current["files"]
+                if isinstance(flist, list) and len(flist) < 12:
+                    flist.append(ln.strip())
         return out
 
     def git_show_file(self, project_id: str, rev: str, rel_file: str) -> str:
@@ -1205,18 +1420,33 @@ class WorkspaceStore:
             if len(parts) == 3:
                 last_commit = {"hash": parts[0], "message": parts[1], "ago": parts[2]}
 
+        unmerged_proc = self._run_git(proj_dir, ["diff", "--name-only", "--diff-filter=U"])
+        conflict_files = (
+            [ln.strip() for ln in (unmerged_proc.stdout or "").splitlines() if ln.strip()]
+            if unmerged_proc.returncode == 0
+            else []
+        )
+        parsed_gh = parse_github_owner_repo(remote_url)
+        is_gh = "github.com" in remote_url.lower()
+        is_collab = bool(is_repo and not ws_folder and bool(remote_url))
+
         return {
             "git_available": True,
             "is_repo": True,
             "is_workspace": bool(ws_folder),
+            "is_collab": is_collab,
             "workspace_folder": ws_folder or "",
             "branch": branch,
             "remote_url": remote_url,
             "remote_html_url": self._remote_to_html_url(remote_url),
-            "is_github_remote": "github.com" in remote_url.lower(),
+            "is_github_remote": is_gh,
+            "github_owner": parsed_gh[0] if parsed_gh else "",
+            "github_repo": parsed_gh[1] if parsed_gh else "",
             "suggested_repo_name": suggested_repo,
             "dirty_count": len(dirty_files),
             "dirty_files": dirty_files[:20],
+            "has_conflicts": bool(conflict_files),
+            "conflict_files": conflict_files[:20],
             "last_commit": last_commit,
         }
 
@@ -1271,6 +1501,10 @@ class WorkspaceStore:
 
         ws_folder = self._workspace_folder_of(proj_dir)
         git_cwd = self.workspace_repo_dir if ws_folder else proj_dir
+
+        # Mirror SQLite comments to .hachimitex/comments.json so co-authors stay in sync (never touches .tex)
+        if self.list_comments(project_id, sync_from_disk=False) or (proj_dir / ".hachimitex" / "comments.json").is_file():
+            self.export_comments_json(project_id)
 
         if ws_folder:
             # Keep manifest fresh for this paper folder
@@ -1327,6 +1561,9 @@ class WorkspaceStore:
             )
             if push_p.returncode != 0:
                 err = (push_p.stderr or push_p.stdout).strip()
+                low_err = err.lower()
+                if "non-fast-forward" in low_err or "fetch first" in low_err or "[rejected]" in low_err:
+                    raise ValueError("远端已有合作者的新提交，请先点击「拉取合并」同步并解决冲突后再推送")
                 raise ValueError(f"已本地提交，但推送到远程失败：{err[:300]}")
             pushed = True
             note = f"已同步至专属云端空间 {WORKSPACE_REPO_NAME}/{ws_folder}" if ws_folder else f"已推送至 origin/{branch}"
@@ -1366,6 +1603,7 @@ class WorkspaceStore:
             err = (pull_p.stderr or pull_p.stdout).strip()
             raise ValueError(f"git pull 失败：{err[:300]}")
 
+        self.sync_comments_from_disk(project_id)
         self.touch_project(project_id)
         return {
             "ok": True,

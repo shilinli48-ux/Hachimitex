@@ -6,6 +6,7 @@ window.HACHIMITEX_REF = {
   COMMANDS: [
     { id: "compile", title: "编译 PDF（自动保存并后台同步）", desc: "保存当前文件，调用本地 TeX 引擎生成高清分页预览与 SyncTeX 索引", shortcut: "⌘B" },
     { id: "project_hub", title: "打开我的论文库（云端 + 本机）", desc: "像 Overleaf 一样统一浏览本机与 GitHub 云端全部论文，点击即可同步并打开", shortcut: "⌘O" },
+    { id: "collab", title: "论文共享与 GitHub 协同编译", desc: "为单篇论文创建独立私有协作库（隔离个人空间），邀请合作者、自动检测远端更新、可视化分块合并冲突、同步批注并一键生成合作者改动对比 PDF", shortcut: "工具栏" },
     { id: "save", title: "保存当前文件", desc: "将编辑器缓冲区写入磁盘", shortcut: "⌘S" },
     { id: "undo", title: "撤销", desc: "按文件撤回文字编辑、Tab、一键修复、AI 润色或替换操作", shortcut: "⌘Z" },
     { id: "redo", title: "重做", desc: "恢复刚刚撤回的编辑步骤", shortcut: "⇧⌘Z" },

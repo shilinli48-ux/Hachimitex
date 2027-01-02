@@ -40,6 +40,16 @@ from .bilingual import (
     translate_latex_document,
     translate_single_paragraph,
 )
+from .collab import (
+    abort_merge,
+    accept_invitation_and_open,
+    check_remote_updates,
+    collab_pull_smart,
+    get_merge_conflicts,
+    get_project_collab_info,
+    resolve_merge_conflicts,
+    share_project_as_collab_repo,
+)
 from .compiler import compile_tex, detect_engines
 from .diff_tools import compute_visual_diff, generate_latexdiff_tex
 from .exporter import detect_pandoc_bin, export_submission_zip, export_word_docx
@@ -739,6 +749,39 @@ def make_handler(ctx: AppContext):
                 api_base = _safe_github_base((qs.get("api_base") or [""])[0], GITHUB_API_BASE)
                 sync_local = ((qs.get("sync") or ["0"])[0]).lower() in {"1", "true", "yes"}
                 self._send_json(200, ctx.store.github_get_workspace(sync_local=sync_local, api_base=api_base))
+                return
+
+            # --- GitHub Paper Collaboration GET Endpoints (Zero /user/repos Scan!) ---
+            if path == "/api/collab/invitations":
+                token, _ = ctx.store.resolve_github_token()
+                if not token:
+                    self._send_json(200, {"ok": True, "logged_in": False, "invitations": []})
+                    return
+                api_base = _safe_github_base((qs.get("api_base") or [""])[0], GITHUB_API_BASE)
+                client = GitHubClient(token, api_base=api_base)
+                invs = client.list_my_invitations()
+                self._send_json(200, {"ok": True, "logged_in": True, "invitations": invs, "count": len(invs)})
+                return
+
+            m_collab_info = re.fullmatch(r"/api/projects/([^/]+)/collab/info", path)
+            if m_collab_info:
+                api_base = _safe_github_base((qs.get("api_base") or [""])[0], GITHUB_API_BASE)
+                do_fetch = ((qs.get("fetch") or ["0"])[0]).lower() in {"1", "true", "yes"}
+                self._send_json(
+                    200,
+                    get_project_collab_info(ctx.store, m_collab_info.group(1), fetch_remote=do_fetch, api_base=api_base),
+                )
+                return
+
+            m_collab_upd = re.fullmatch(r"/api/projects/([^/]+)/collab/check-updates", path)
+            if m_collab_upd:
+                do_fetch = ((qs.get("fetch") or ["1"])[0]).lower() not in {"0", "false", "no"}
+                self._send_json(200, check_remote_updates(ctx.store, m_collab_upd.group(1), do_fetch=do_fetch))
+                return
+
+            m_collab_conf = re.fullmatch(r"/api/projects/([^/]+)/collab/conflicts", path)
+            if m_collab_conf:
+                self._send_json(200, get_merge_conflicts(ctx.store, m_collab_conf.group(1)))
                 return
 
             if path == "/api/github/oauth/web/status":
@@ -2029,6 +2072,128 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, ctx.store.github_import_repo_url(repo_input, api_base=api_base))
                 return
 
+            # --- 9b. GitHub Single-Paper Collaboration, Smart Pull & Visual Conflict Resolution ---
+            m_collab_share = re.fullmatch(r"/api/projects/([^/]+)/collab/share", path)
+            if m_collab_share:
+                repo_name = str(body.get("repo_name") or "").strip()
+                raw_inv = body.get("invite_usernames")
+                if isinstance(raw_inv, str):
+                    invite_list = [u.strip() for u in re.split(r"[,，\s]+", raw_inv) if u.strip()]
+                elif isinstance(raw_inv, list):
+                    invite_list = [str(u).strip() for u in raw_inv if str(u).strip()]
+                else:
+                    invite_list = []
+                perm = str(body.get("permission") or "push").strip()
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                res = share_project_as_collab_repo(
+                    ctx.store,
+                    m_collab_share.group(1),
+                    repo_name=repo_name,
+                    invite_usernames=invite_list,
+                    permission=perm,
+                    api_base=api_base,
+                )
+                self._send_json(200, res)
+                return
+
+            m_collab_inv = re.fullmatch(r"/api/projects/([^/]+)/collab/invite", path)
+            if m_collab_inv:
+                pid = m_collab_inv.group(1)
+                st = ctx.store.git_status(pid)
+                owner = str(st.get("github_owner") or "")
+                repo = str(st.get("github_repo") or "")
+                if not st.get("is_collab") or not owner or not repo:
+                    self._send_json(400, {"error": "当前论文尚未开启独立协作库，请先点击「开启单篇共享协作」"})
+                    return
+                token, _ = ctx.store.resolve_github_token()
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                client = GitHubClient(token, api_base=api_base)
+                res = client.invite_collaborator(
+                    owner,
+                    repo,
+                    username=str(body.get("username") or ""),
+                    permission=str(body.get("permission") or "push"),
+                )
+                self._send_json(200, res)
+                return
+
+            m_collab_rm = re.fullmatch(r"/api/projects/([^/]+)/collab/remove-collaborator", path)
+            if m_collab_rm:
+                pid = m_collab_rm.group(1)
+                st = ctx.store.git_status(pid)
+                owner = str(st.get("github_owner") or "")
+                repo = str(st.get("github_repo") or "")
+                if not st.get("is_collab") or not owner or not repo:
+                    self._send_json(400, {"error": "当前项目不是共享协作仓库"})
+                    return
+                token, _ = ctx.store.resolve_github_token()
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                client = GitHubClient(token, api_base=api_base)
+                self._send_json(200, client.remove_collaborator(owner, repo, str(body.get("username") or "")))
+                return
+
+            m_collab_cancel = re.fullmatch(r"/api/projects/([^/]+)/collab/cancel-invitation", path)
+            if m_collab_cancel:
+                pid = m_collab_cancel.group(1)
+                st = ctx.store.git_status(pid)
+                owner = str(st.get("github_owner") or "")
+                repo = str(st.get("github_repo") or "")
+                if not st.get("is_collab") or not owner or not repo:
+                    self._send_json(400, {"error": "当前项目不是共享协作仓库"})
+                    return
+                token, _ = ctx.store.resolve_github_token()
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                client = GitHubClient(token, api_base=api_base)
+                self._send_json(200, client.cancel_repo_invitation(owner, repo, int(body.get("invitation_id") or 0)))
+                return
+
+            m_collab_pull = re.fullmatch(r"/api/projects/([^/]+)/collab/pull", path)
+            if m_collab_pull:
+                self._send_json(200, collab_pull_smart(ctx.store, m_collab_pull.group(1)))
+                return
+
+            m_collab_res = re.fullmatch(r"/api/projects/([^/]+)/collab/resolve-conflicts", path)
+            if m_collab_res:
+                resolutions = body.get("resolutions") if isinstance(body.get("resolutions"), dict) else {}
+                binary_choices = body.get("binary_choices") if isinstance(body.get("binary_choices"), dict) else {}
+                self._send_json(
+                    200,
+                    resolve_merge_conflicts(
+                        ctx.store,
+                        m_collab_res.group(1),
+                        resolutions={str(k): str(v) for k, v in resolutions.items()},
+                        binary_choices={str(k): str(v) for k, v in binary_choices.items()},
+                    ),
+                )
+                return
+
+            m_collab_abort = re.fullmatch(r"/api/projects/([^/]+)/collab/abort-merge", path)
+            if m_collab_abort:
+                self._send_json(200, abort_merge(ctx.store, m_collab_abort.group(1)))
+                return
+
+            if path == "/api/collab/invitations/accept":
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                res = accept_invitation_and_open(
+                    ctx.store,
+                    invitation_id=int(body.get("invitation_id") or 0),
+                    clone_url=str(body.get("clone_url") or ""),
+                    repo_name=str(body.get("repo_name") or ""),
+                    display_name=str(body.get("display_name") or ""),
+                    owner=str(body.get("owner") or ""),
+                    default_branch=str(body.get("default_branch") or ""),
+                    api_base=api_base,
+                )
+                self._send_json(200, res)
+                return
+
+            if path == "/api/collab/invitations/decline":
+                token, _ = ctx.store.resolve_github_token()
+                api_base = _safe_github_base(str(body.get("api_base") or ""), GITHUB_API_BASE)
+                client = GitHubClient(token, api_base=api_base)
+                self._send_json(200, client.decline_invitation(int(body.get("invitation_id") or 0)))
+                return
+
             # 10. In-app Lightweight Hot Updater (~150 KB incremental engine + UI update)
             # --- 10a. Pre-Submission Paper Health Check ---
             m_hc = re.fullmatch(r"/api/projects/([^/]+)/health-check", path)
@@ -2058,10 +2223,20 @@ def make_handler(ctx: AppContext):
                 rel_file = str(body.get("file") or proj["main_file"])
                 source_kind = str(body.get("source_kind") or body.get("source_type") or "snapshot")
                 ref_id = str(body.get("ref_id") or body.get("ref") or "").strip()
+                target_ref = str(body.get("target_ref") or "").strip()
                 cur_fp = _safe_project_file(Path(str(proj["path"])), rel_file)
-                new_text = str(body.get("current_content")) if body.get("current_content") is not None else (_read_text_smart(cur_fp) if cur_fp.is_file() else "")
+                if source_kind == "git" and target_ref:
+                    new_text = ctx.store.git_show_file(pid, target_ref, rel_file)
+                else:
+                    new_text = str(body.get("current_content")) if body.get("current_content") is not None else (_read_text_smart(cur_fp) if cur_fp.is_file() else "")
                 if source_kind == "git":
-                    old_text = ctx.store.git_show_file(pid, ref_id, rel_file)
+                    try:
+                        old_text = ctx.store.git_show_file(pid, ref_id, rel_file)
+                    except ValueError:
+                        if target_ref and ref_id.endswith("~1"):
+                            old_text = ""
+                        else:
+                            raise
                 else:
                     snap_files = ctx.store.get_snapshot_files(pid, ref_id)
                     if rel_file not in snap_files:
@@ -2084,11 +2259,21 @@ def make_handler(ctx: AppContext):
                 rel_file = str(body.get("file") or proj["main_file"])
                 source_kind = str(body.get("source_kind") or body.get("source_type") or "snapshot")
                 ref_id = str(body.get("ref_id") or body.get("ref") or "").strip()
+                target_ref = str(body.get("target_ref") or "").strip()
                 proj_dir = Path(str(proj["path"]))
                 cur_fp = _safe_project_file(proj_dir, rel_file)
-                new_tex = str(body.get("current_content")) if body.get("current_content") is not None else (_read_text_smart(cur_fp) if cur_fp.is_file() else "")
+                if source_kind == "git" and target_ref:
+                    new_tex = ctx.store.git_show_file(pid, target_ref, rel_file)
+                else:
+                    new_tex = str(body.get("current_content")) if body.get("current_content") is not None else (_read_text_smart(cur_fp) if cur_fp.is_file() else "")
                 if source_kind == "git":
-                    old_tex = ctx.store.git_show_file(pid, ref_id, rel_file)
+                    try:
+                        old_tex = ctx.store.git_show_file(pid, ref_id, rel_file)
+                    except ValueError:
+                        if target_ref and ref_id.endswith("~1"):
+                            old_tex = ""
+                        else:
+                            raise
                 else:
                     snap_files = ctx.store.get_snapshot_files(pid, ref_id)
                     if rel_file not in snap_files:

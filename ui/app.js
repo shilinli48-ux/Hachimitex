@@ -83,7 +83,7 @@ const state = {
   acState: { open: false, items: [], activeIdx: 0, replaceStart: 0, replaceEnd: 0, kind: "" },
   editorPrefs: { fontSize: 13, tabSize: 2, syntaxHighlight: true, autocomplete: true },
   activeHelpTab: "guide",
-  appVersion: "0.5.0",
+  appVersion: "0.6.0",
   updateInfo: null,
   checkingUpdate: false,
   applyingUpdate: false,
@@ -145,7 +145,7 @@ async function init() {
     applyLayoutMode("split-lr", { silent: true });
   }
   const status = await api("GET", "/api/status");
-  state.appVersion = status.version || "0.5.0";
+  state.appVersion = status.version || "0.6.0";
   if ($("settingsVersionText")) $("settingsVersionText").textContent = `v${state.appVersion}`;
   if ($("updateCurrentVer")) $("updateCurrentVer").textContent = `v${state.appVersion}`;
   state.settings = status.settings;
@@ -762,6 +762,9 @@ async function selectProject(projectId) {
   await refreshGitStatus().catch(() => {});
   if (window.HachimitexPro && typeof window.HachimitexPro.onProjectChanged === "function") {
     window.HachimitexPro.onProjectChanged();
+  }
+  if (window.HachimitexCollab && typeof window.HachimitexCollab.onProjectChanged === "function") {
+    window.HachimitexCollab.onProjectChanged();
   }
 
   // Optional auto-pull when switching/opening a Git-bound project with a clean working tree
@@ -3674,6 +3677,9 @@ async function refreshGitHubStatus() {
     const gh = await api("GET", "/api/github/status");
     state.github = gh;
     renderGitHubAccountUI();
+    if (window.HachimitexCollab && typeof window.HachimitexCollab.onGitHubChanged === "function") {
+      window.HachimitexCollab.onGitHubChanged();
+    }
     return gh;
   } catch (err) {
     console.error("github status error:", err);
@@ -5515,6 +5521,15 @@ function bindEvents() {
   });
   $("btnGitPull").addEventListener("click", async () => {
     if (!state.currentProject) return;
+    if (window.HachimitexCollab && typeof window.HachimitexCollab.runSmartPull === "function") {
+      const res = await window.HachimitexCollab.runSmartPull({ recompile: true, closeCollab: false });
+      if (res && res.status === "conflicts") {
+        closeModal("modalSync");
+      } else if (res && res.message && $("syncStatusBox")) {
+        $("syncStatusBox").textContent = res.message;
+      }
+      return;
+    }
     try {
       const res = await api("POST", `/api/projects/${encodeURIComponent(state.currentProject.id)}/git/pull`, {});
       await loadFile(state.currentFile);
@@ -5777,6 +5792,7 @@ function executeCommandById(cmdId) {
     case "inline_edit": return window.HachimitexAgent?.openInlineEdit?.();
     case "autofix_loop": return window.HachimitexAgent?.runAutofixLoop?.();
     case "research_agent": return window.HachimitexAgent?.openResearchMode?.();
+    case "collab": return window.HachimitexCollab?.openCollabModal?.();
     case "settings": return openSettingsModal();
     case "check_update": return openUpdateModal();
     case "api_guide": return openHelpModal("api");
@@ -6303,7 +6319,7 @@ function renderUpdateModal(errorMsg = "") {
   const btnRelaunch = $("btnRelaunchAfterUpdate");
   if (!curEl || !latEl || !badgeEl || !msgEl) return;
 
-  curEl.textContent = `v${state.appVersion || "0.5.0"}`;
+  curEl.textContent = `v${state.appVersion || "0.6.0"}`;
   if (btnCheck) btnCheck.disabled = state.checkingUpdate || state.applyingUpdate;
 
   if (state.checkingUpdate) {
@@ -6503,6 +6519,8 @@ window.HachimitexApp = {
   renderPdfPane,
   broadcastPdfState,
   refreshGitHubRepos,
+  refreshGitStatus,
+  refreshGitHubStatus,
   refreshSnapshots,
   syncTexToPdf,
   applyLayoutMode,

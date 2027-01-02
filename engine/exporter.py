@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from xml.sax.saxutils import escape as xml_escape
 
-SKIP_DIRS = {".git", "_build", "__pycache__", ".vscode", ".idea", "node_modules"}
+SKIP_DIRS = {".git", ".hachimitex", "_build", "__pycache__", ".vscode", ".idea", "node_modules"}
 SKIP_EXTS = {
     ".aux",
     ".log",

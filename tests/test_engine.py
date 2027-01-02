@@ -2717,6 +2717,347 @@ A & B & C \\
             self.assertGreaterEqual(first_hit["left_pct"], 0.0)
             self.assertLessEqual(first_hit["left_pct"], 100.0)
 
+    def test_29_github_collab_smart_merge_conflicts_and_comments(self) -> None:
+        """Verify v0.6.0 GitHub collaboration: single-paper isolated collab repo, zero /user/repos scan,
+        invitations, remote update checks, smart 3-way merge, auto comments.json union merge, visual
+        conflict resolution/abort, arXiv zip exclusion, and collaborator commit latexdiff PDF.
+        """
+        import io
+        import subprocess
+        import zipfile
+        from unittest import mock
+
+        import engine.github_sync as gh_mod
+        from engine.collab import merge_comments_json_texts, parse_conflict_hunks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. Pure unit checks on conflict parser & comments JSON union merge
+            sample_conf = (
+                "line1\n"
+                "<<<<<<< HEAD\n"
+                "Theorem A (mine).\n"
+                "=======\n"
+                "Theorem A (theirs).\n"
+                ">>>>>>> origin/main\n"
+                "line_end\n"
+            )
+            parsed = parse_conflict_hunks(sample_conf)
+            self.assertTrue(parsed["has_conflicts"])
+            self.assertEqual(parsed["conflict_count"], 1)
+            self.assertEqual(parsed["conflicts"][0]["ours"], "Theorem A (mine).")
+            self.assertEqual(parsed["conflicts"][0]["theirs"], "Theorem A (theirs).")
+
+            merged_cmts_json = merge_comments_json_texts(
+                json.dumps({"version": 1, "comments": [{"id": "c1", "note": "from A", "updated_at": 100}], "deleted": {}}),
+                json.dumps({"version": 1, "comments": [{"id": "c2", "note": "from B", "updated_at": 200}], "deleted": {}}),
+            )
+            merged_obj = json.loads(merged_cmts_json)
+            self.assertEqual({c["id"] for c in merged_obj["comments"]}, {"c1", "c2"})
+
+            # 2. Local bare Git repo + in-process mocked GitHub REST API (asserts ZERO GET /user/repos!)
+            bare_collab = tmp_path / "collab_remote.git"
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(bare_collab)], check=True, capture_output=True)
+
+            api_log = []
+            invites_sent = []
+            accepted_ids = []
+
+            def fake_http_json(url, method="GET", headers=None, json_body=None, form_body=None, timeout=18):
+                path = url.split("api.github.com", 1)[-1]
+                api_log.append((method, path))
+                if method == "GET" and path.startswith("/user/repository_invitations"):
+                    return (
+                        200,
+                        {
+                            "items": [
+                                {
+                                    "id": 901,
+                                    "permissions": "write",
+                                    "created_at": "2027-01-02T00:00:00Z",
+                                    "inviter": {"login": "alice-math", "avatar_url": ""},
+                                    "repository": {
+                                        "id": 77,
+                                        "name": "hachimitex-collab-paper",
+                                        "full_name": "alice-math/hachimitex-collab-paper",
+                                        "owner": {"login": "alice-math"},
+                                        "private": True,
+                                        "description": "Synced by Hachimitex: Joint Paper",
+                                        "clone_url": str(bare_collab),
+                                        "html_url": "https://github.com/alice-math/hachimitex-collab-paper",
+                                        "default_branch": "main",
+                                        "topics": ["hachimitex", "hachimitex-collab"],
+                                    },
+                                }
+                            ]
+                        },
+                    )
+                if method == "GET" and "/collaborators" in path:
+                    return (
+                        200,
+                        {
+                            "items": [
+                                {"login": "alice-math", "permissions": {"admin": True, "push": True, "pull": True}},
+                                {"login": "bob-math", "permissions": {"admin": False, "push": True, "pull": True}},
+                            ]
+                        },
+                    )
+                if method == "GET" and "/invitations" in path:
+                    return (200, {"items": invites_sent})
+                if method == "GET" and path.startswith("/repos/"):
+                    return (
+                        200,
+                        {
+                            "id": 77,
+                            "name": "hachimitex-collab-paper",
+                            "full_name": "alice-math/hachimitex-collab-paper",
+                            "owner": {"login": "alice-math"},
+                            "private": True,
+                            "clone_url": str(bare_collab),
+                            "html_url": "https://github.com/alice-math/hachimitex-collab-paper",
+                            "default_branch": "main",
+                        },
+                    )
+                if method == "POST" and path == "/user/repos":
+                    rname = (json_body or {}).get("name", "hachimitex-collab-paper")
+                    return (
+                        201,
+                        {
+                            "id": 77,
+                            "name": rname,
+                            "full_name": f"alice-math/{rname}",
+                            "owner": {"login": "alice-math"},
+                            "private": True,
+                            "clone_url": str(bare_collab),
+                            "html_url": f"https://github.com/alice-math/{rname}",
+                            "default_branch": "main",
+                        },
+                    )
+                if method == "PUT" and "/topics" in path:
+                    return (200, {"names": (json_body or {}).get("names", [])})
+                if method == "PUT" and "/collaborators/" in path:
+                    uname = path.rsplit("/", 1)[-1]
+                    inv = {"id": 501, "invitee": {"login": uname}, "permissions": "write"}
+                    invites_sent.append(inv)
+                    return (201, inv)
+                if method == "PATCH" and "/user/repository_invitations/" in path:
+                    accepted_ids.append(int(path.rsplit("/", 1)[-1]))
+                    return (204, {})
+                if method == "DELETE":
+                    return (204, {})
+                return (404, {"message": f"unmocked {method} {path}"})
+
+            with mock.patch.object(gh_mod, "_http_json", side_effect=fake_http_json):
+                # Setup Author A (alice-math) and Author B (bob-math) contexts
+                ctx_a = AppContext(ROOT, tmp_path / "app_a", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+                ctx_a.store.save_github_session("gho_alice_tok", {"login": "alice-math", "name": "Alice"}, auth_method="oauth")
+                h_cls_a = make_handler(ctx_a)
+
+                ctx_b = AppContext(ROOT, tmp_path / "app_b", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+                ctx_b.store.save_github_session("gho_bob_tok", {"login": "bob-math", "name": "Bob"}, auth_method="oauth")
+                h_cls_b = make_handler(ctx_b)
+
+                def invoke(h_cls, method: str, path: str, body: dict | None = None):
+                    payload = json.dumps(body).encode("utf-8") if body is not None else b""
+                    out_buf = io.BytesIO()
+                    st_box = {"code": 0}
+
+                    class FakeH(h_cls):
+                        def __init__(self):
+                            self.path = path
+                            self.command = method
+                            self.headers = {"Content-Length": str(len(payload))}
+                            self.rfile = io.BytesIO(payload)
+                            self.wfile = out_buf
+                            self.close_connection = False
+
+                        def send_response(self, code, message=None):
+                            st_box["code"] = code
+
+                        def send_header(self, k, v):
+                            pass
+
+                        def end_headers(self):
+                            pass
+
+                        def log_message(self, fmt, *args):
+                            pass
+
+                    inst = FakeH()
+                    if method == "GET":
+                        inst.do_GET()
+                    else:
+                        inst.do_POST()
+                    return st_box["code"], json.loads(out_buf.getvalue().decode("utf-8"))
+
+                # 3. Author A creates a paper inside simulated personal `workspace_repo` to verify isolation!
+                ws_dir = ctx_a.store.workspace_repo_dir
+                ws_paper = ws_dir / "joint_paper"
+                ws_paper.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["git", "init", "-b", "main", str(ws_dir)], check=True, capture_output=True)
+                (ws_dir / "secret_other_paper").mkdir(exist_ok=True)
+                (ws_dir / "secret_other_paper" / "main.tex").write_text("SECRET", encoding="utf-8")
+                (ws_paper / "main.tex").write_text(
+                    "\\documentclass{article}\n"
+                    "\\begin{document}\n"
+                    "\\section{Introduction}\n"
+                    "Initial joint theorem statement.\n"
+                    "\\end{document}\n",
+                    encoding="utf-8",
+                )
+                proj_a = ctx_a.store.register_project("proj_joint", "Joint_Paper", ws_paper, "main.tex", "ws:joint_paper")
+                pid_a = str(proj_a["id"])
+                ctx_a.store.add_comment(pid_a, "main.tex", 4, "Initial joint", "Alice initial note", author="alice-math")
+
+                # Share ONLY this paper as isolated private collab repo + invite bob-math
+                code, share_res = invoke(
+                    h_cls_a,
+                    "POST",
+                    f"/api/projects/{pid_a}/collab/share",
+                    {"repo_name": "hachimitex-collab-paper", "invite_usernames": ["bob-math"], "permission": "push"},
+                )
+                self.assertEqual(code, 200, f"share failed: {share_res}")
+                self.assertTrue(share_res["ok"])
+                self.assertTrue(share_res["created_new"])
+                # Verify paper was split out of workspace_repo so secret_other_paper is NEVER exposed!
+                new_path_a = Path(str(ctx_a.store.get_project(pid_a)["path"]))
+                self.assertNotIn(ws_dir.resolve(), new_path_a.resolve().parents)
+                self.assertFalse((new_path_a / "secret_other_paper").exists())
+                self.assertTrue((new_path_a / ".hachimitex" / "comments.json").is_file())
+                # Verify ZERO GET /user/repos scan!
+                self.assertFalse(any(m == "GET" and p.startswith("/user/repos") for m, p in api_log))
+
+                # 4. Author B lists invitations & accepts -> clones & automatically gets Alice's comment!
+                code, inv_res = invoke(h_cls_b, "GET", "/api/collab/invitations")
+                self.assertEqual(code, 200)
+                self.assertEqual(inv_res["count"], 1)
+                inv_item = inv_res["invitations"][0]
+
+                code, acc_res = invoke(
+                    h_cls_b,
+                    "POST",
+                    "/api/collab/invitations/accept",
+                    {
+                        "invitation_id": inv_item["id"],
+                        "clone_url": inv_item["clone_url"],
+                        "repo_name": inv_item["repo_name"],
+                        "owner": inv_item["repo_owner"],
+                    },
+                )
+                self.assertEqual(code, 200, f"accept failed: {acc_res}")
+                self.assertIn(901, accepted_ids)
+                pid_b = str(acc_res["project"]["id"])
+                pdir_b = Path(str(acc_res["project"]["path"]))
+                b_cmts = ctx_b.store.list_comments(pid_b)
+                self.assertTrue(any(c["note"] == "Alice initial note" and c["author"] == "alice-math" for c in b_cmts))
+
+                # 5. Author B adds sec2.tex + a comment & pushes -> Author A detects behind=1 & auto-merges cleanly!
+                (pdir_b / "sec2.tex").write_text("\\section{Proof}\nBy Banach contraction principle.\n", encoding="utf-8")
+                ctx_b.store.add_comment(pid_b, "sec2.tex", 2, "Banach", "Bob added proof section", author="bob-math")
+                code, push_b = invoke(h_cls_b, "POST", f"/api/projects/{pid_b}/git/push", {"message": "Add proof section"})
+                self.assertEqual(code, 200, f"bob push failed: {push_b}")
+
+                # Author A makes a non-overlapping local dirty edit in main.tex before checking & pulling
+                (new_path_a / "main.tex").write_text(
+                    (new_path_a / "main.tex").read_text(encoding="utf-8") + "% Alice local note\n",
+                    encoding="utf-8",
+                )
+                code, upd_a = invoke(h_cls_a, "GET", f"/api/projects/{pid_a}/collab/check-updates?fetch=1")
+                self.assertEqual(code, 200)
+                self.assertEqual(upd_a["behind"], 1)
+                self.assertIn("sec2.tex", upd_a["changed_files"])
+
+                code, pull_a = invoke(h_cls_a, "POST", f"/api/projects/{pid_a}/collab/pull", {})
+                self.assertEqual(code, 200, f"smart pull failed: {pull_a}")
+                self.assertEqual(pull_a["status"], "merged")
+                self.assertTrue((new_path_a / "sec2.tex").is_file())
+                self.assertIn("% Alice local note", (new_path_a / "main.tex").read_text(encoding="utf-8"))
+                a_cmts = ctx_a.store.list_comments(pid_a)
+                self.assertTrue(any(c["note"] == "Bob added proof section" and c["author"] == "bob-math" for c in a_cmts))
+
+                # Verify arXiv submission zip NEVER leaks .hachimitex/comments.json!
+                zip_res = export_submission_zip(new_path_a, tmp_path / "exports", "Joint_Paper")
+                with zipfile.ZipFile(zip_res["zip_path"], "r") as zf:
+                    self.assertFalse(any(".hachimitex" in n for n in zf.namelist()))
+
+                # 6. Concurrent SAME-LINE edit + concurrent comments -> comments auto-merged, main.tex returns visual conflict hunks!
+                code, _ = invoke(h_cls_a, "POST", f"/api/projects/{pid_a}/git/push", {"message": "Alice baseline"})
+                self.assertEqual(code, 200)
+                code, _ = invoke(h_cls_b, "POST", f"/api/projects/{pid_b}/collab/pull", {})
+                self.assertEqual(code, 200)
+
+                base_main = (new_path_a / "main.tex").read_text(encoding="utf-8")
+                (pdir_b / "main.tex").write_text(base_main.replace("Initial joint theorem statement.", "Bob sharpened theorem bound."), encoding="utf-8")
+                ctx_b.store.add_comment(pid_b, "main.tex", 4, "", "Bob concurrent comment", author="bob-math")
+                code, _ = invoke(h_cls_b, "POST", f"/api/projects/{pid_b}/git/push", {"message": "Bob theorem edit"})
+                self.assertEqual(code, 200)
+                bob_thm_sha = ctx_b.store.git_list_commits(pid_b, limit=1)[0]["sha"]
+
+                (new_path_a / "main.tex").write_text(base_main.replace("Initial joint theorem statement.", "Alice generalized theorem statement."), encoding="utf-8")
+                ctx_a.store.add_comment(pid_a, "main.tex", 4, "", "Alice concurrent comment", author="alice-math")
+
+                # Alice tries to push first -> should get friendly Chinese hint to pull & merge
+                code, bad_push = invoke(h_cls_a, "POST", f"/api/projects/{pid_a}/git/push", {"message": "Alice theorem edit"})
+                self.assertGreaterEqual(code, 400)
+                self.assertIn("拉取合并", str(bad_push.get("error") or ""))
+
+                # Alice pulls -> comments.json auto-merged, ONLY main.tex returned as structured conflict!
+                code, conf_pull = invoke(h_cls_a, "POST", f"/api/projects/{pid_a}/collab/pull", {})
+                self.assertEqual(code, 200)
+                self.assertEqual(conf_pull["status"], "conflicts")
+                conf_files = conf_pull["conflicts"]["files"]
+                self.assertEqual([f["path"] for f in conf_files], ["main.tex"])
+                self.assertEqual(conf_files[0]["conflict_count"], 1)
+                self.assertIn("Alice generalized", conf_files[0]["conflicts"][0]["ours"])
+                self.assertIn("Bob sharpened", conf_files[0]["conflicts"][0]["theirs"])
+
+                # Test abort-merge works cleanly, then re-pull into conflict state
+                code, ab_res = invoke(h_cls_a, "POST", f"/api/projects/{pid_a}/collab/abort-merge", {})
+                self.assertEqual(code, 200)
+                self.assertTrue(ab_res["ok"])
+                code, conf_pull2 = invoke(h_cls_a, "POST", f"/api/projects/{pid_a}/collab/pull", {})
+                self.assertEqual(conf_pull2["status"], "conflicts")
+
+                # Reject resolution that still has conflict markers
+                code, bad_res = invoke(
+                    h_cls_a,
+                    "POST",
+                    f"/api/projects/{pid_a}/collab/resolve-conflicts",
+                    {"resolutions": {"main.tex": "<<<<<<< HEAD\nbad\n>>>>>>>"}},
+                )
+                self.assertGreaterEqual(code, 400)
+
+                # Submit clean visually-merged main.tex -> completes merge & preserves BOTH concurrent comments!
+                resolved_main = base_main.replace(
+                    "Initial joint theorem statement.",
+                    "Alice generalized and Bob sharpened the theorem bound.",
+                )
+                code, res_ok = invoke(
+                    h_cls_a,
+                    "POST",
+                    f"/api/projects/{pid_a}/collab/resolve-conflicts",
+                    {"resolutions": {"main.tex": resolved_main}},
+                )
+                self.assertEqual(code, 200, f"resolve failed: {res_ok}")
+                self.assertTrue(res_ok["ok"])
+                self.assertNotIn("<<<<<<<", (new_path_a / "main.tex").read_text(encoding="utf-8"))
+                merged_cmts = ctx_a.store.list_comments(pid_a)
+                notes = {c["note"] for c in merged_cmts}
+                self.assertIn("Alice concurrent comment", notes)
+                self.assertIn("Bob concurrent comment", notes)
+
+                # 7. One-click collaborator commit latexdiff PDF (target_ref = bob_thm_sha vs bob_thm_sha~1)
+                code, ldiff_res = invoke(
+                    h_cls_a,
+                    "POST",
+                    f"/api/projects/{pid_a}/latexdiff-pdf",
+                    {"source_kind": "git", "ref_id": f"{bob_thm_sha}~1", "target_ref": bob_thm_sha, "file": "main.tex"},
+                )
+                self.assertEqual(code, 200, f"collab latexdiff failed: {ldiff_res}")
+                self.assertTrue(ldiff_res["ok"], f"collab latexdiff pdf failed: {ldiff_res}")
+                self.assertTrue(ldiff_res["build"]["has_pdf"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

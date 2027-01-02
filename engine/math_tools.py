@@ -17,7 +17,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 
-SKIP_DIRS = {".git", "_build", "__pycache__", ".vscode", ".idea", "node_modules"}
+SKIP_DIRS = {".git", ".hachimitex", "_build", "__pycache__", ".vscode", ".idea", "node_modules"}
 
 THEOREM_ENVS: Dict[str, str] = {
     "theorem": "定理",

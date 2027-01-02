@@ -1134,9 +1134,12 @@
         });
       }
       for (const c of hist.commits || []) {
+        const shortSha = c.short || c.hash || "";
+        const refSha = c.sha || shortSha;
+        const who = c.author ? `@${c.author} · ` : "";
         opts.push({
-          val: `git::${c.hash}`,
-          label: `[Git ${c.hash}] ${c.message} (${c.relative || ""})`,
+          val: `git::${refSha}`,
+          label: `[Git ${shortSha}] ${who}${c.message} (${c.ago || c.relative || ""})`,
         });
       }
 
@@ -1757,12 +1760,13 @@
       html += `<div class="muted-hint">暂无批注或代码 TODO。选中段落点上方「批注」图标可记一条修改待办，导出投稿 .zip 时绝不会泄露。</div>`;
     } else {
       for (const c of comments) {
+        const authorTag = c.author ? `@${c.author} · ` : "";
         html += `<div class="cmt-item ${c.resolved ? "resolved" : ""}">
           <input type="checkbox" class="cmt-chk" data-cid="${escapeHtml(c.id)}" ${c.resolved ? "checked" : ""} title="标记为已解决" />
           <div class="cmt-body cmt-jump" data-file="${escapeHtml(c.file_path)}" data-line="${c.line || 1}">
             <div>${escapeHtml(c.note || "")}</div>
             ${c.quote ? `<div class="cmt-quote">${escapeHtml(c.quote)}</div>` : ""}
-            <div class="cmt-meta">批注 · ${escapeHtml(c.file_path)} L${c.line || 1}</div>
+            <div class="cmt-meta">${escapeHtml(authorTag)}批注 · ${escapeHtml(c.file_path)} L${c.line || 1}</div>
           </div>
           <button type="button" class="icon-btn icon-btn-xs cmt-del" data-cid="${escapeHtml(c.id)}" title="删除批注">
             <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3 3 6 6M9 3 3 9"/></svg>
@@ -1795,7 +1799,12 @@
       });
       proState.pendingCommentQuote = "";
       await refreshComments();
-      showToast("已记录批注（独立保存在本机数据库，不会写入 .tex）");
+      const isCollabRepo = Boolean(state.currentGitStatus && state.currentGitStatus.is_repo);
+      showToast(
+        isCollabRepo
+          ? "已记录批注（存入 .hachimitex/comments.json 随协作同步，不写入 .tex）"
+          : "已记录批注（独立保存在本机数据库，不会写入 .tex）"
+      );
     };
 
     if ($("btnAddCommentNow")) $("btnAddCommentNow").addEventListener("click", submitComment);

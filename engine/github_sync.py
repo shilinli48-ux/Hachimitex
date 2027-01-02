@@ -34,9 +34,29 @@ GITHUB_API_BASE = "https://api.github.com"
 GITHUB_OAUTH_BASE = "https://github.com"
 GITHUB_USER_AGENT = "Hachimitex/0.3"
 HACHIMITEX_TOPIC = "hachimitex"
+HACHIMITEX_COLLAB_TOPIC = "hachimitex-collab"
 HACHIMITEX_DESC_TAG = "Synced by Hachimitex"
 WORKSPACE_REPO_NAME = "hachimitex-workspace"
 WORKSPACE_MANIFEST_FILE = "hachimitex-workspace.json"
+
+
+def parse_github_owner_repo(remote_or_slug: str) -> Optional[Tuple[str, str]]:
+    """Extract `(owner, repo)` from a GitHub HTTPS/SSH URL or `owner/repo` shorthand."""
+    raw = (remote_or_slug or "").strip()
+    if not raw:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", raw):
+        owner, repo = raw.split("/", 1)
+        if repo.endswith(".git"):
+            repo = repo[:-4]
+        return (owner, repo) if owner and repo else None
+    m = re.match(r"^https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", raw, re.IGNORECASE)
+    if m:
+        return (m.group(1), m.group(2))
+    m2 = re.match(r"^git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?$", raw, re.IGNORECASE)
+    if m2:
+        return (m2.group(1), m2.group(2))
+    return None
 
 # Maintainer note: after deploying `deploy/github-oauth-worker/` (free Cloudflare Worker),
 # fill in your public GitHub OAuth App Client ID and Worker URL here (or via env vars)
@@ -679,20 +699,221 @@ class GitHubClient:
                 extracted += 1
         return extracted
 
-    def _set_topics_best_effort(self, owner: str, name: str) -> None:
+    def _set_topics_best_effort(self, owner: str, name: str, extra_topics: Optional[List[str]] = None) -> None:
         if not owner or not name:
             return
+        names = [HACHIMITEX_TOPIC, "latex"]
+        for t in (extra_topics or []):
+            if t and t not in names:
+                names.append(t)
         url = f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(name)}/topics"
         try:
             _http_json(
                 url,
                 method="PUT",
                 headers=self._headers(),
-                json_body={"names": [HACHIMITEX_TOPIC, "latex"]},
+                json_body={"names": names},
                 timeout=10,
             )
         except Exception:
             pass
+
+    # ---------- Single-Paper Collaboration APIs (Zero /user/repos Scan!) ----------
+    def list_collaborators(self, owner: str, repo: str) -> List[Dict[str, object]]:
+        url = f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo)}/collaborators?affiliation=all&per_page=100"
+        status, data = _http_json(url, headers=self._headers(), timeout=15)
+        if status == 401:
+            raise ValueError("GitHub 登录凭据已过期，请重新登录")
+        if status == 403:
+            # Non-admin collaborators may not have permission to list all collaborators
+            return []
+        if status >= 400:
+            raise ValueError(f"读取协作者列表失败：{data.get('message') or status}")
+        raw_items = data.get("items") if isinstance(data.get("items"), list) else []
+        out: List[Dict[str, object]] = []
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            perms = it.get("permissions") if isinstance(it.get("permissions"), dict) else {}
+            role = str(it.get("role_name") or "")
+            if perms.get("admin") or role == "admin":
+                perm_code = "admin"
+                perm_zh = "管理者"
+            elif perms.get("push") or role in ("write", "maintain"):
+                perm_code = "push"
+                perm_zh = "共同编辑"
+            else:
+                perm_code = "pull"
+                perm_zh = "仅审阅"
+            out.append(
+                {
+                    "login": str(it.get("login") or ""),
+                    "avatar_url": str(it.get("avatar_url") or ""),
+                    "html_url": str(it.get("html_url") or ""),
+                    "permission": perm_code,
+                    "permission_zh": perm_zh,
+                }
+            )
+        return out
+
+    def list_repo_invitations(self, owner: str, repo: str) -> List[Dict[str, object]]:
+        url = f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo)}/invitations?per_page=100"
+        status, data = _http_json(url, headers=self._headers(), timeout=15)
+        if status in (403, 404):
+            return []
+        if status == 401:
+            raise ValueError("GitHub 登录凭据已过期，请重新登录")
+        if status >= 400:
+            return []
+        raw_items = data.get("items") if isinstance(data.get("items"), list) else []
+        out: List[Dict[str, object]] = []
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            inv = it.get("invitee") if isinstance(it.get("invitee"), dict) else {}
+            perm = str(it.get("permissions") or "write").lower()
+            perm_zh = "共同编辑" if perm in ("write", "push", "admin", "maintain") else "仅审阅"
+            out.append(
+                {
+                    "id": it.get("id"),
+                    "login": str(inv.get("login") or ""),
+                    "avatar_url": str(inv.get("avatar_url") or ""),
+                    "permission": "push" if perm in ("write", "push") else ("pull" if perm in ("read", "pull") else perm),
+                    "permission_zh": perm_zh,
+                    "created_at": str(it.get("created_at") or ""),
+                    "html_url": str(it.get("html_url") or ""),
+                }
+            )
+        return out
+
+    def invite_collaborator(
+        self,
+        owner: str,
+        repo: str,
+        username: str,
+        permission: str = "push",
+    ) -> Dict[str, object]:
+        clean_user = (username or "").strip().lstrip("@")
+        if not clean_user or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", clean_user):
+            raise ValueError("请输入有效的 GitHub 用户名（如 alice-math）")
+        perm = "pull" if str(permission or "").strip().lower() in ("pull", "read") else "push"
+        url = (
+            f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo)}"
+            f"/collaborators/{urllib.parse.quote(clean_user)}"
+        )
+        status, data = _http_json(
+            url,
+            method="PUT",
+            headers=self._headers(),
+            json_body={"permission": perm},
+            timeout=15,
+        )
+        if status == 201:
+            return {
+                "ok": True,
+                "status": "invited",
+                "username": clean_user,
+                "permission": perm,
+                "invitation_id": data.get("id"),
+                "message": f"已向 @{clean_user} 发送协作邀请（{'共同编辑' if perm == 'push' else '仅审阅'}）",
+            }
+        if status == 204:
+            return {
+                "ok": True,
+                "status": "already_collaborator",
+                "username": clean_user,
+                "permission": perm,
+                "message": f"@{clean_user} 已是该论文协作者（权限已更新）",
+            }
+        if status == 401:
+            raise ValueError("GitHub 登录凭据已过期，请重新登录")
+        if status == 403:
+            raise ValueError("只有该协作仓库的创建者/管理员可以邀请协作者")
+        if status == 404:
+            raise ValueError(f"未找到 GitHub 用户 @{clean_user}，或无权操作仓库 {owner}/{repo}")
+        if status == 422:
+            msg = str(data.get("message") or "无法邀请该用户（可能是仓库拥有者本人）")
+            raise ValueError(f"邀请失败：{msg}")
+        raise ValueError(f"邀请 @{clean_user} 失败：{data.get('message') or f'HTTP {status}'}")
+
+    def remove_collaborator(self, owner: str, repo: str, username: str) -> Dict[str, object]:
+        clean_user = (username or "").strip().lstrip("@")
+        if not clean_user:
+            raise ValueError("缺少协作者用户名")
+        url = (
+            f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo)}"
+            f"/collaborators/{urllib.parse.quote(clean_user)}"
+        )
+        status, data = _http_json(url, method="DELETE", headers=self._headers(), timeout=15)
+        if status in (200, 204):
+            return {"ok": True, "username": clean_user, "message": f"已移除协作者 @{clean_user}"}
+        if status == 403:
+            raise ValueError("只有仓库管理员可以移除协作者")
+        raise ValueError(f"移除协作者失败：{data.get('message') or f'HTTP {status}'}")
+
+    def cancel_repo_invitation(self, owner: str, repo: str, invitation_id: int) -> Dict[str, object]:
+        url = (
+            f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo)}"
+            f"/invitations/{int(invitation_id)}"
+        )
+        status, data = _http_json(url, method="DELETE", headers=self._headers(), timeout=15)
+        if status in (200, 204):
+            return {"ok": True, "invitation_id": int(invitation_id), "message": "已撤回该协作邀请"}
+        raise ValueError(f"撤回邀请失败：{data.get('message') or f'HTTP {status}'}")
+
+    def list_my_invitations(self) -> List[Dict[str, object]]:
+        """List ONLY pending repository invitations addressed to the signed-in user (zero /user/repos scan)."""
+        url = f"{self.api_base}/user/repository_invitations?per_page=50"
+        status, data = _http_json(url, headers=self._headers(), timeout=15)
+        if status == 401:
+            raise ValueError("GitHub 登录凭据已过期，请重新登录")
+        if status >= 400:
+            raise ValueError(f"获取协作邀请失败：{data.get('message') or status}")
+        raw_items = data.get("items") if isinstance(data.get("items"), list) else []
+        out: List[Dict[str, object]] = []
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            repo_raw = it.get("repository") if isinstance(it.get("repository"), dict) else {}
+            inviter = it.get("inviter") if isinstance(it.get("inviter"), dict) else {}
+            norm_repo = self._normalize_repo(repo_raw) if repo_raw else {}
+            perm = str(it.get("permissions") or "write").lower()
+            out.append(
+                {
+                    "id": it.get("id"),
+                    "repo_name": norm_repo.get("name") or str(repo_raw.get("name") or ""),
+                    "repo_full_name": norm_repo.get("full_name") or str(repo_raw.get("full_name") or ""),
+                    "repo_owner": norm_repo.get("owner") or "",
+                    "clone_url": norm_repo.get("clone_url") or str(repo_raw.get("clone_url") or ""),
+                    "html_url": norm_repo.get("html_url") or str(repo_raw.get("html_url") or ""),
+                    "default_branch": norm_repo.get("default_branch") or "main",
+                    "private": bool(repo_raw.get("private", True)),
+                    "description": str(repo_raw.get("description") or ""),
+                    "inviter_login": str(inviter.get("login") or ""),
+                    "inviter_avatar": str(inviter.get("avatar_url") or ""),
+                    "permission": "push" if perm in ("write", "push", "admin", "maintain") else "pull",
+                    "permission_zh": "共同编辑" if perm in ("write", "push", "admin", "maintain") else "仅审阅",
+                    "created_at": str(it.get("created_at") or ""),
+                    "is_hachimitex": bool(norm_repo.get("is_hachimitex")),
+                }
+            )
+        return out
+
+    def accept_invitation(self, invitation_id: int) -> Dict[str, object]:
+        url = f"{self.api_base}/user/repository_invitations/{int(invitation_id)}"
+        status, data = _http_json(url, method="PATCH", headers=self._headers(), timeout=15)
+        if status in (200, 204):
+            return {"ok": True, "invitation_id": int(invitation_id)}
+        if status == 404:
+            raise ValueError("该协作邀请已失效或已被处理")
+        raise ValueError(f"接受协作邀请失败：{data.get('message') or f'HTTP {status}'}")
+
+    def decline_invitation(self, invitation_id: int) -> Dict[str, object]:
+        url = f"{self.api_base}/user/repository_invitations/{int(invitation_id)}"
+        status, data = _http_json(url, method="DELETE", headers=self._headers(), timeout=15)
+        if status in (200, 204):
+            return {"ok": True, "invitation_id": int(invitation_id)}
+        raise ValueError(f"忽略协作邀请失败：{data.get('message') or f'HTTP {status}'}")
 
     def create_sync_repo(
         self,

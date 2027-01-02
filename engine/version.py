@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Tuple
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 UPDATE_CHECK_URL = "https://hachimitex.pages.dev/api/latest-release"
 UPDATE_DOWNLOAD_BASE = "https://hachimitex.pages.dev/dl"
 GITHUB_RELEASE_API = "https://api.github.com/repos/shilinli48-ux/Hachimitex/releases/latest"

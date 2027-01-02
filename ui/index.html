@@ -141,6 +141,21 @@
         <span id="apiDot" class="status-dot dot-badge dot-amber"></span>
       </button>
 
+      <button id="btnCollabUpdatePill" class="update-pill-btn collab-pill-btn hidden" data-tip="合作者推送了新改动，点击合并并重编" aria-label="合作者更新">
+        <span class="update-pill-dot"></span>
+        <span id="collabUpdatePillLabel">合作者更新</span>
+      </button>
+
+      <button id="btnCollab" class="icon-btn icon-btn-badged" data-tip="共享与协同" aria-label="共享与协同">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="7.5" cy="7.2" r="2.6"/>
+          <path d="M2.8 15.6c.4-2.5 2.2-3.9 4.7-3.9s4.3 1.4 4.7 3.9"/>
+          <circle cx="13.8" cy="7.8" r="2.1"/>
+          <path d="M13.5 11.9c1.9.1 3.3 1.3 3.7 3.5"/>
+        </svg>
+        <span id="collabDot" class="status-dot dot-badge dot-muted"></span>
+      </button>
+
       <button id="btnCloudSync" class="icon-btn icon-btn-badged cloud-sync-btn" data-tip="账号与同步" aria-label="账号与同步">
         <svg viewBox="0 0 20 20" fill="currentColor">
           <path fill-rule="evenodd" clip-rule="evenodd" d="M10 2.2a7.8 7.8 0 0 0-2.47 15.2c.39.07.53-.17.53-.38 0-.18-.01-.79-.01-1.44-2.16.47-2.62-.92-2.62-.92-.35-.9-.86-1.14-.86-1.14-.71-.48.05-.47.05-.47.78.06 1.2.8 1.2.8.69 1.2 1.82.85 2.27.65.07-.5.27-.85.49-1.05-1.72-.2-3.54-.86-3.54-3.83 0-.85.3-1.54.8-2.08-.08-.2-.35-.98.08-2.05 0 0 .65-.21 2.14.8a7.4 7.4 0 0 1 3.9 0c1.49-1.01 2.14-.8 2.14-.8.43 1.07.16 1.85.08 2.05.5.54.8 1.23.8 2.08 0 2.98-1.82 3.63-3.55 3.82.28.24.53.72.53 1.45 0 1.05-.01 1.89-.01 2.15 0 .21.14.45.54.38A7.8 7.8 0 0 0 10 2.2Z"/>
@@ -1348,7 +1363,7 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.5.0</span></div>
+                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.6.0</span></div>
                 <div class="setting-sub">仅拉取约 150 KB 增量代码包，1 秒升级，无需重新下载完整安装包</div>
               </div>
               <button id="btnCheckUpdateFromSettings" type="button" class="btn btn-tinted">检查更新</button>
@@ -1476,7 +1491,7 @@
         <div class="update-ver-card">
           <div class="update-ver-col">
             <span class="update-ver-label">当前版本</span>
-            <strong id="updateCurrentVer" class="update-ver-num">v0.5.0</strong>
+            <strong id="updateCurrentVer" class="update-ver-num">v0.6.0</strong>
           </div>
           <span class="update-ver-arrow">→</span>
           <div class="update-ver-col">
@@ -1787,11 +1802,149 @@
     </div>
   </div>
 
+  <!-- Modal: GitHub Single-Paper Collaboration & Invitations -->
+  <div id="modalCollab" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3>共享与协同</h3>
+        <div class="segmented" id="collabModalTabs" style="margin-left:auto;margin-right:10px;">
+          <button type="button" class="seg-btn active" data-coltab="project">当前论文</button>
+          <button type="button" class="seg-btn" data-coltab="invites">收到邀请 <span id="collabInviteCount" class="pill-count warn hidden" style="margin-left:4px;">0</span></button>
+        </div>
+        <button class="modal-close" data-close="modalCollab" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="collabTab-project">
+          <div id="collabLoginGuard" class="info-box hidden">
+            <div>请先使用 GitHub 账号登录，即可将单篇论文一键共享给合作者并开启协同编译。</div>
+            <div style="margin-top:10px;">
+              <button id="btnCollabGoLogin" type="button" class="btn btn-primary btn-xs">前往登录 GitHub</button>
+            </div>
+          </div>
+
+          <div id="collabNoProjGuard" class="muted-hint hidden">请先打开或新建一篇论文，再开启共享协作。</div>
+
+          <!-- Not yet a collab repo: 1-click isolated private collab repo creation -->
+          <div id="collabSetupBox" class="collab-setup-box hidden">
+            <div id="collabSetupPrivacyNote" class="info-box"></div>
+            <div class="form-grid" style="margin-top:12px;">
+              <label>单篇私有协作库名称（自动隔离个人空间）
+                <input id="collabRepoNameInput" type="text" placeholder="例如：hachimitex-collab-my-paper" autocomplete="off" spellcheck="false" />
+              </label>
+              <div class="collab-inline-row">
+                <label style="flex:1;">首批邀请合作者（可选，GitHub 用户名，逗号分隔）
+                  <input id="collabInitInviteInput" type="text" placeholder="如 alice-math, bob-stat" autocomplete="off" spellcheck="false" />
+                </label>
+                <label style="width:128px;">权限
+                  <select id="collabInitPerm" class="select-apple" style="width:100%;height:34px;">
+                    <option value="push" selected>共同编辑</option>
+                    <option value="pull">仅审阅</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div style="margin-top:14px;display:flex;align-items:center;gap:10px;">
+              <button id="btnCollabShareNow" type="button" class="btn btn-primary">开启单篇共享协作</button>
+              <span class="muted-hint">仅本篇论文可见，批注自动同步且不污染 .tex</span>
+            </div>
+          </div>
+
+          <!-- Active collab repo view -->
+          <div id="collabActiveBox" class="hidden">
+            <div class="collab-repo-bar">
+              <div class="collab-repo-bar-left">
+                <span class="badge badge-ok">私有协作库</span>
+                <span id="collabRepoSlug" class="collab-repo-slug">—</span>
+                <button id="btnCollabCopySlug" type="button" class="icon-btn icon-btn-xs" data-tip="复制仓库名" aria-label="复制仓库名">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5h-.8A1.2 1.2 0 0 1 1.5 9.3V2.7A1.2 1.2 0 0 1 2.7 1.5h6.6a1.2 1.2 0 0 1 1.2 1.2v.8"/></svg>
+                </button>
+                <span id="collabDirtyBadge" class="badge badge-muted">已同步</span>
+              </div>
+              <div class="collab-repo-bar-actions">
+                <button id="btnCollabSmartPull" type="button" class="btn btn-xs btn-tinted">拉取合并并重编</button>
+                <button id="btnCollabQuickPush" type="button" class="btn btn-xs btn-primary">推送修改</button>
+              </div>
+            </div>
+
+            <div id="collabIncomingBanner" class="collab-banner hidden"></div>
+
+            <div class="collab-section">
+              <div class="collab-sec-head">协作者管理</div>
+              <div class="collab-invite-bar">
+                <input id="collabInviteUserInput" type="text" placeholder="输入合作者 GitHub 用户名（如 alice-math）" autocomplete="off" spellcheck="false" />
+                <select id="collabInvitePerm" class="select-apple">
+                  <option value="push" selected>共同编辑</option>
+                  <option value="pull">仅审阅</option>
+                </select>
+                <button id="btnCollabSendInvite" type="button" class="btn btn-xs btn-primary">邀请</button>
+              </div>
+              <div id="collabMembersList" class="collab-members-list"></div>
+              <div id="collabSentInvitesList" class="collab-sent-list hidden"></div>
+            </div>
+
+            <div class="collab-section">
+              <div class="collab-sec-head">协作动态（一键生成合作者改动对比 PDF）</div>
+              <div id="collabCommitsList" class="collab-commits-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="collabTab-invites" class="hidden">
+          <div class="section-header" style="padding:0 0 8px 0;">
+            <span style="font-size:12.5px;font-weight:600;color:var(--text-dim);">发给我的论文协作邀请</span>
+            <button id="btnRefreshMyInvites" type="button" class="btn btn-xs btn-subtle">刷新</button>
+          </div>
+          <div id="collabMyInvitesList" class="collab-invites-list"></div>
+
+          <div class="collab-section" style="margin-top:16px;">
+            <div class="collab-sec-head">按仓库名加入已有协作论文</div>
+            <div class="input-with-btn">
+              <input id="collabJoinRepoInput" type="text" placeholder="例如：alice/hachimitex-collab-paper 或完整 GitHub 链接" autocomplete="off" spellcheck="false" />
+              <button id="btnCollabJoinBySlug" type="button" class="btn btn-tinted">打开协作论文</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-subtle" data-close="modalCollab">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Visual Chunk-by-Chunk Conflict Merger -->
+  <div id="modalConflictMerge" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-xl">
+      <div class="modal-header">
+        <h3>合并合作者改动</h3>
+        <span id="conflictProgressBadge" class="badge badge-warn" style="margin-left:10px;">已选 0 / 0 处</span>
+        <div style="margin-left:auto;display:flex;gap:6px;margin-right:10px;">
+          <button id="btnConflictAllOurs" type="button" class="btn btn-xs btn-subtle">当前文件全留我的</button>
+          <button id="btnConflictAllTheirs" type="button" class="btn btn-xs btn-subtle">当前文件全采纳合作者</button>
+        </div>
+        <button class="modal-close" data-close="modalConflictMerge" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">合作者与你修改了同一段落。逐块选择保留或合并后，将自动完成提交、同步批注并重新编译 PDF（绝不在源码里留下冲突标记）。</p>
+        <div id="conflictFileTabs" class="conflict-file-tabs"></div>
+        <div id="conflictHunksBody" class="conflict-hunks-body"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnAbortMerge" type="button" class="btn btn-subtle">取消合并</button>
+        <button id="btnApplyMergeResolve" type="button" class="btn btn-primary" disabled>确认合并并重编 PDF</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/math_render.js"></script>
   <script src="/static/reference.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/pro_features.js"></script>
   <script src="/static/ai_agent.js"></script>
   <script src="/static/math_studio.js"></script>
+  <script src="/static/collab.js"></script>
 </body>
 </html>
