@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.4.1)"
+        description: "Release tag (e.g. v0.5.0)"
         required: true
-        default: "v0.4.1"
+        default: "v0.5.0"
 
 permissions:
   contents: write
@@ -25,7 +25,7 @@ jobs:
       - name: Verify Python & JS syntax
         run: |
           python3 -m compileall -q engine desktop
-          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/math_render.js"); checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); checkSyntax("ui/pro_features.js"); checkSyntax("ui/ai_agent.js"); print("JS_OK");'
+          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/math_render.js"); checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); checkSyntax("ui/pro_features.js"); checkSyntax("ui/ai_agent.js"); checkSyntax("ui/math_studio.js"); print("JS_OK");'
 
       - name: Download & combine Universal Tectonic engine (arm64 + x86_64)
         run: |
@@ -45,6 +45,42 @@ jobs:
           HACHIMITEX_UNIVERSAL=1 ./desktop/build_app.sh
           plutil -lint dist/Hachimitex.app/Contents/Info.plist
           file dist/Hachimitex.app/Contents/MacOS/Hachimitex dist/Hachimitex.app/Contents/Resources/bin/pdfrender dist/Hachimitex.app/Contents/Resources/bin/tectonic
+
+      - name: Optional Apple Developer ID Signing & Notarization
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE_P12" ] || [ -z "$APPLE_SIGN_IDENTITY" ]; then
+            echo "No Apple Developer ID secrets configured; skipping signing & notarization."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/build_cert.p12"
+          echo "$APPLE_CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "temp-pass" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "temp-pass" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "temp-pass" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" dist/Hachimitex.app/Contents/Resources/bin/pdfrender
+          codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" dist/Hachimitex.app/Contents/Resources/bin/tectonic
+          codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" dist/Hachimitex.app
+          codesign --verify --deep --strict dist/Hachimitex.app
+          if [ -n "$APPLE_NOTARY_APPLE_ID" ] && [ -n "$APPLE_NOTARY_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            ditto -c -k --keepParent dist/Hachimitex.app "$RUNNER_TEMP/notary.zip"
+            xcrun notarytool submit "$RUNNER_TEMP/notary.zip" \
+              --apple-id "$APPLE_NOTARY_APPLE_ID" \
+              --password "$APPLE_NOTARY_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait
+            xcrun stapler staple dist/Hachimitex.app
+          fi
 
       - name: Package macOS .dmg and .zip
         run: |
@@ -177,20 +213,26 @@ jobs:
             > 首次打开如遇 macOS 未签名拦截，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行 `xattr -cr /Applications/Hachimitex.app`。
           - **Windows (64位压缩包)**：下载 `Hachimitex-Windows-x64.zip`，解压到任意目录后双击 `Hachimitex.exe` 即可直接编译出 PDF（已内置 **Tectonic** 编译引擎 + **PyMuPDF** 高清分页渲染 + **纯 Python SyncTeX** 双向跳转，彻底免安装配置；如需完全离线编译复杂中文/学位模板，也支持自动识别本机 MiKTeX / TeX Live）。
 
-          ### v0.4.1 更新：面向数学工作者的极简界面、默认空白工作区、数学期刊与 Beamer 模板广场
-          - **Overleaf 式空白起步工作区 + 自定义模板管理**：
-            - 新装启动工作区默认保持干净空白，不再预置干扰演示项目；老版本升级会自动清理未修改过的旧演示项目（已编辑或已同步的项目 100% 保留）
-            - 新增极简空白启动页，一键「新建空白论文 / 模板广场 / 打开本地目录 / 拉取云端空间」；「我的论文库」支持移除项目
-            - 模板广场新增「我的模板」分类，支持 **「+ 导入本地模板」**（期刊 `.cls` 包 / 课题组 Beamer 文件夹）与 **「存当前为模板」**，长期复用
-          - **19 套开箱模板（置顶数学期刊 + 5 套常见 Beamer 演示文稿）**：
-            - 新增/升级 **Elsevier（JDE / JFA / SPA）**、**Springer（Math. Ann. / PTRF / ARMA）**、**AMS（原生 `amsart`）**、**SIAM（SIAP / SINUM / SICON）** 数学期刊框架
-            - 补充 **5 套常见 Beamer 演示文稿**：Metropolis 极简现代宽屏风（16:9）、Madrid 经典数学报告、Warsaw 顶部章节导航讨论班、CambridgeUS 红白学术答辩 / Colloquium、中文组会与学位答辩（XeLaTeX）
-          - **AI 助手面向数学写作优化**：
-            - 推荐任务与 `⌘I` 行内改写预设全面偏向数学高频场景：证明逻辑与假设核查、公式推导与 `align` 排版、真实数学文献调研、数学英文润色
-          - **Apple 极简图标化 UI 精简与同步状态整合**：
-            - 统一全界面图标按钮与简短中文悬停提示；去重工具栏、精简 PDF 顶栏与单行编译状态栏
-            - 顶栏云端图标旁实时显示「已同步 / 待同步 / 同步中」，同步弹窗大幅精简并将独立仓库等收进「高级设置」
-          - **秒级增量热更新**：已装 `v0.3.5+` 老版本直接在软件内点「检查更新」，1 秒拉取约 400 KB 的 `Hachimitex-HotUpdate.zip` 即可原地升级，所有本地论文、API Key 与 GitHub 登录状态自动保留。
+          ### v0.5.0 更新：数学写作工作台深度升级、PDF 页内搜索与框选问 AI、一键导出 Word (.docx)
+          - **跨文件 `\ref` / `\eqref` / `\cite` 智能补全与悬停窥视**：
+            - 自动扫描全项目 `.tex` 与 `.bib`，输入 `\ref{` / `\eqref{` / `\cite{` 时实时联想并附带定理/公式摘要与作者年份
+            - 光标停在 `\ref` / `\eqref` / `\cite` 上即时浮窗窥视对应定理、公式（离线 MathML 渲染）或完整文献卡片，一键跳转定义处
+          - **数学编辑器深度增强：自动闭合、配对高亮、节/理双大纲与长证明折叠**：
+            - 输入 `(` `[` `{` `$` 自动闭合，`\begin{env}` 回车自动配对 `\end{env}`，光标处实时高亮配对括号
+            - 左侧大纲新增「节 / 理」双视图，一键切换章节结构与全部定理 / 引理 / 命题 / 定义索引
+            - 支持可逆折叠长 `\begin{proof}...\end{proof}` 块，长篇证明结构一目了然
+          - **全论文数学符号表、冲突检测与数学模式安全重命名**：
+            - 自动提取全项目 `\newcommand` / `\DeclareMathOperator` 与高频数学符号，标记重复宏、未使用宏及跨章节符号重定义冲突，并一键生成 `booktabs` 符号表代码
+            - 数学模式安全重命名仅作用于 `$...$` / `equation` / `align` 等数学区域且严格匹配词边界，绝不误伤正文英文单词、注释或 `\label`/`\ref`（应用前自动备份快照）
+          - **多页手写推导 / 黑板照片转 `theorem + proof + align` 与推导核查**：
+            - 视觉识别支持一次拖入多页手写推导或黑板照片，输出结构化 `theorem + proof + align` 代码，并可同时输出逐步推导逻辑核查报告
+          - **PDF 页内全文高亮搜索 & 框选区域问 AI**：
+            - macOS 原生 PDFKit（`pdfrender --search`）与 Windows PyMuPDF 精准定位并在 PDF 上高亮匹配框
+            - 点击框选图标或 `⇧+拖拽` PDF 任意公式/定理/证明区域，自动裁切高清图并联动 SyncTeX 对应源码发送给 AI 助手
+          - **一键导出 Word `.docx`、Tectonic 实时进度与可选 macOS 公证**：
+            - 支持一键导出 `.docx`（优先调用 Pandoc 生成 Word 原生 OMML 公式，未装 Pandoc 时自动回退内置纯 Python 零依赖生成器）
+            - 首次编译使用 Tectonic 自动下载宏包时，状态栏实时显示正在缓存的宏包名称与计数；构建与发布脚本新增可选 Apple Developer ID 签名与公证钩子（详见 `docs/MACOS_NOTARIZATION.md`）
+          - **秒级增量热更新**：已装 `v0.3.5+` 老版本直接在软件内点「检查更新」，1 秒拉取 `Hachimitex-HotUpdate.zip` 即可原地升级，所有本地论文、API Key 与 GitHub 登录状态自动保留。
           EOF
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

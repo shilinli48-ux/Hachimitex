@@ -854,7 +854,7 @@
     }
   }
 
-  /* ---------- Cursor-Style Floating Inline Edit Bar (⌘I) ---------- */
+  /* ---------- Floating Inline Edit Bar (⌘I) ---------- */
   function openInlineEdit() {
     if (!state.currentFile.endsWith(".tex")) {
       showToast("请先打开一个 .tex 文件后再使用行内改写（⌘I）");
@@ -1115,6 +1115,35 @@
     isInlineEditOpen: () => agState.inlineEdit.open,
     runAutofixLoop,
     refreshContextState,
+    askPrompt: (prompt, { autoSend = false } = {}) => {
+      setDrawerOpen(true, { focusInput: true });
+      setAgentMode("chat");
+      if (autoSend && prompt) {
+        sendAgentMessage(prompt);
+      } else if ($("aiInput") && prompt) {
+        $("aiInput").value = prompt;
+        $("aiInput").focus();
+      }
+    },
+    askWithImage: ({ dataUrl, mime = "image/png", prompt = "", autoSend = false } = {}) => {
+      setDrawerOpen(true, { focusInput: true });
+      setAgentMode("chat");
+      if (dataUrl) {
+        agState.attachedImages.push({
+          id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          dataUrl,
+          mime,
+        });
+        if (agState.attachedImages.length > 4) agState.attachedImages = agState.attachedImages.slice(-4);
+        renderAttachedImages();
+      }
+      if (autoSend && prompt) {
+        sendAgentMessage(prompt);
+      } else if ($("aiInput")) {
+        if (prompt) $("aiInput").value = prompt;
+        $("aiInput").focus();
+      }
+    },
     openResearchMode: () => {
       setDrawerOpen(true, { focusInput: true });
       setAgentMode("research");

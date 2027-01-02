@@ -320,7 +320,7 @@
       </div>
       <h1>写论文，本该如此轻快。</h1>
       <p class="hero-sub">
-        本地优先、Apple 极简设计的 AI 原生 LaTeX 科研写作工作台。专为数学与科研工作者打造：内置流式 AI 科研助手、证明与公式推导辅助、防幻觉真文献调研、公式即时预览、审稿对比 PDF 与单私有库跨端同步。
+        本地优先、Apple 极简设计的 AI 原生 LaTeX 科研写作工作台。专为数学与科研工作者打造：跨文件引用补全与窥视、全论文符号表与安全重命名、多页手写推导识别核查、PDF 框选问 AI、一键导出 Word 与单私有库跨端同步。
       </p>
 
       <div class="dl-actions" id="dlActions">
@@ -401,28 +401,28 @@ the incremental cost obeys <span class="c-ref">\eqref{eq:latency}</span>:
       <div class="bento">
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.6 11.7 7.6 16.7 9.3 11.7 11 10 16 8.3 11 3.3 9.3 8.3 7.6 10 2.6Z"/></svg></div>
-          <h3>AI 科研助手与数学证明辅助</h3>
-          <p>⌘L 唤出右侧流式 AI 抽屉，支持 @选区 / @本节精准引用省 Token；辅助检查证明逻辑、补全公式推导与数学英文润色，红删绿增 Diff 一键替换并重编，⌘I 行内改写，编红还可 3 轮自动自愈修报错。</p>
+          <h3>AI 科研助手 &amp; PDF 框选问 AI</h3>
+          <p>⌘L 唤出流式 AI 抽屉，支持 @选区 / @本节精准引用、红删绿增 Diff 替换、⌘I 行内改写与 3 轮自愈修报错；在 PDF 上 ⇧+拖拽框选公式或证明，自动裁切高清图并联动 SyncTeX 源码发给 AI，还可一次识别多页手写推导并核查逻辑。</p>
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5A2 2 0 0 1 6 2.5h10v14H6a2 2 0 0 0-2 2v-14Z"/><path d="M4 16.5a2 2 0 0 1 2-2h10"/></svg></div>
-          <h3>防幻觉真文献调研 &amp; Zotero 联动</h3>
-          <p>梳理文献背景与相关工作时强制先调用 DBLP / Crossref / arXiv / Semantic Scholar 检索真实论文写入 .bib，并门禁拦截伪造引用；⌘K 同时支持本机 Zotero 安全只读同步。</p>
+          <h3>数学智能编辑、符号表与安全重命名</h3>
+          <p>跨文件 \ref / \eqref / \cite 智能补全与悬停窥视，支持「节 / 理」双大纲、长证明折叠与括号环境自动闭合；全论文符号表自动检测宏与记号冲突，数学模式安全重命名绝不误伤英文正文与注释。</p>
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14M8.5 8v8"/></svg></div>
-          <h3>公式即时预览 &amp; 截图 / Excel 秒转 LaTeX</h3>
-          <p>光标停在公式或 align 环境上毫秒级离线预览（零 Token、免编译）；复制 Excel / 网页表格按 ⌘V 自动生成 booktabs 三线表；拖入手写或截屏公式直接由视觉模型转 LaTeX。</p>
+          <h3>公式即时预览 &amp; 防幻觉文献 / Excel 转表</h3>
+          <p>光标停在公式上毫秒级离线预览（零 Token、免编译）；复制 Excel 粘贴自动生成 booktabs 三线表；防幻觉文献调研先查 DBLP / Crossref / arXiv / S2 写入 .bib 再核验引用，⌘K 联动本机 Zotero。</p>
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none"/><path d="M10 2v2.4M10 15.6V18M2 10h2.4M15.6 10H18"/></svg></div>
-          <h3>自动编译不跳页 &amp; 独立副屏 PDF</h3>
-          <p>停手 1.5 秒静默重编并锁住当前阅读页，报错保留上一版 PDF 不白屏；支持左右 / 上下四种分屏与独立弹出 PDF 副屏窗口，中缝 → / ← 按钮与双击精准双向跳转。</p>
+          <h3>PDF 页内高亮搜索 &amp; 副屏双向跳转</h3>
+          <p>原生 PDFKit / PyMuPDF 页内全文检索并高亮定位匹配框；停手 1.5 秒自动静默重编且锁住阅读页，Tectonic 首次下宏包实时报进度；支持四种分屏、独立副屏 PDF 窗口与中缝 → / ← 精准 SyncTeX 跳转。</p>
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5 16.5 5.2v4.8c0 3.8-2.7 6.4-6.5 7.5-3.8-1.1-6.5-3.7-6.5-7.5V5.2L10 2.5Z"/><path d="m7.2 10 2 2 3.8-3.8"/></svg></div>
-          <h3>审稿 latexdiff PDF &amp; 投稿前论文体检</h3>
-          <p>对比快照或 Git 历史并支持按段还原，一键编译红删蓝增审稿对比 PDF；投稿前自动扫描断链引用、残留 TODO、超宽与低清图，批注独立不染源码，一键导出 arXiv .zip。</p>
+          <h3>审稿 latexdiff PDF &amp; 一键导出 Word / arXiv</h3>
+          <p>对比快照或 Git 历史一键编译红删蓝增审稿对比 PDF；投稿前自动体检断链、残留 TODO 与低清图；一键导出 Word .docx（优先 Pandoc 原生公式，内置零依赖回退）与干净 arXiv 投稿 .zip。</p>
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M10 2.2a7.8 7.8 0 0 0-2.47 15.2c.39.07.53-.17.53-.38 0-.18-.01-.79-.01-1.44-2.16.47-2.62-.92-2.62-.92-.35-.9-.86-1.14-.86-1.14-.71-.48.05-.47.05-.47.78.06 1.2.8 1.2.8.69 1.2 1.82.85 2.27.65.07-.5.27-.85.49-1.05-1.72-.2-3.54-.86-3.54-3.83 0-.85.3-1.54.8-2.08-.08-.2-.35-.98.08-2.05 0 0 .65-.21 2.14.8a7.4 7.4 0 0 1 3.9 0c1.49-1.01 2.14-.8 2.14-.8.43 1.07.16 1.85.08 2.05.5.54.8 1.23.8 2.08 0 2.98-1.82 3.63-3.55 3.82.28.24.53.72.53 1.45 0 1.05-.01 1.89-.01 2.15 0 .21.14.45.54.38A7.8 7.8 0 0 0 10 2.2Z"/></svg></div>

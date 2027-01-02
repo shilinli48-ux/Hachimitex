@@ -35,7 +35,7 @@ from engine.compiler import _build_pages_meta_from_pngs, _read_png_dimensions, c
 from engine.exporter import export_submission_zip, strip_latex_comments
 from engine.github_sync import build_github_git_env, decode_oauth_state, sanitize_repo_name
 from engine.linter import lint_latex
-from engine.llm import LLMConfig
+from engine.llm import LLMClient, LLMConfig
 from engine.packages import analyze_packages, inject_missing_packages
 from engine.parser import parse_latex
 from engine.server import AppContext, make_handler
@@ -2547,6 +2547,175 @@ A & B & C \\
             ctx_upgraded = AppContext(ROOT, mig_dir, PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=False)
             remaining_ids = {p["id"] for p in ctx_upgraded.store.list_projects()}
             self.assertEqual(remaining_ids, {"zh_thesis"})
+
+    def test_28_math_studio_pdf_search_docx_and_multipage_ocr(self) -> None:
+        """Verify math symbol/theorem/conflict index, math-aware safe rename, DOCX export, PDF search, multi-page OCR, and compile status."""
+        import base64
+        import io
+        import zipfile
+        from unittest import mock
+
+        from engine.exporter import export_word_docx
+        from engine.math_tools import run_project_math_rename, scan_project_math_index
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                payload = json.dumps(body).encode("utf-8") if body is not None else b""
+                out_buf = io.BytesIO()
+                status_holder = {"code": 0}
+
+                class FakeHandler(handler_cls):
+                    def __init__(self):
+                        self.path = path
+                        self.command = method
+                        self.headers = {"Content-Length": str(len(payload))}
+                        self.rfile = io.BytesIO(payload)
+                        self.wfile = out_buf
+                        self.close_connection = False
+
+                    def send_response(self, code, message=None):
+                        status_holder["code"] = code
+
+                    def send_header(self, k, v):
+                        pass
+
+                    def end_headers(self):
+                        pass
+
+                    def log_message(self, fmt, *args):
+                        pass
+
+                h = FakeHandler()
+                if method == "GET":
+                    h.do_GET()
+                else:
+                    h.do_POST()
+                return status_holder["code"], out_buf.getvalue()
+
+            # Create multi-file math project
+            code, raw = invoke("POST", "/api/projects/create", {"name": "Math_Analysis", "template_id": "elsevier_journal"})
+            self.assertEqual(code, 200)
+            proj = json.loads(raw.decode())["project"]
+            pid = proj["id"]
+            pdir = Path(str(proj["path"]))
+            # Add a second file with a duplicate macro and cross-section symbol redefinition
+            (pdir / "appendix.tex").write_text(
+                "\\newcommand{\\eps}{\\epsilon}\n"
+                "\\section{Appendix}\n"
+                "Let $\\lambda > 0$ denote a Lagrange multiplier.\n"
+                "% comment with \\eps and x should never be renamed\n"
+                "In this example, $x + \\xi + \\eps + \\epsilon = 0$.\n"
+                "\\begin{lemma}[Auxiliary Bound]\\label{lem:aux}\n"
+                "$|x| \\le \\lambda$.\n"
+                "\\end{lemma}\n"
+                "\\begin{proof}\nImmediate from definition.\n\\end{proof}\n",
+                encoding="utf-8",
+            )
+
+            # 1. Cross-file Math Index: labels, theorems, proofs, macros, conflicts, notation table
+            code, raw = invoke("POST", f"/api/projects/{pid}/math-index", {})
+            self.assertEqual(code, 200)
+            idx = json.loads(raw.decode())
+            self.assertTrue(idx["ok"])
+            label_keys = {l["key"] for l in idx["labels"]}
+            self.assertIn("thm:ldp", label_keys)
+            self.assertIn("eq:gronwall", label_keys)
+            self.assertIn("lem:aux", label_keys)
+            self.assertGreaterEqual(len(idx["theorems"]), 3)
+            self.assertGreaterEqual(len(idx["proofs"]), 2)
+            self.assertTrue(any(c["kind"] == "duplicate_macro" and c["symbol"] == "\\eps" for c in idx["conflicts"]))
+            self.assertIn("\\begin{tabular}", idx["notation_table_tex"])
+
+            # 2. Math-Mode-Aware Safe Symbol Rename
+            # 2a. Rename \eps -> \veps across project: must NOT corrupt \epsilon or % comments!
+            code, raw = invoke(
+                "POST",
+                f"/api/projects/{pid}/math-rename",
+                {"old_symbol": "\\eps", "new_symbol": "\\veps", "scope": "project", "apply": True},
+            )
+            self.assertEqual(code, 200)
+            rres = json.loads(raw.decode())
+            self.assertGreaterEqual(rres["total_replacements"], 2)
+            app_txt = (pdir / "appendix.tex").read_text(encoding="utf-8")
+            self.assertIn("\\veps + \\epsilon", app_txt)
+            self.assertIn("% comment with \\eps", app_txt)
+
+            # 2b. Rename x -> z in appendix.tex: must NOT touch 'example' or '\xi'!
+            ren2 = run_project_math_rename(pdir, "main.tex", "x", "z", scope="file", current_file="appendix.tex", apply_changes=True)
+            self.assertEqual(ren2["total_replacements"], 2)
+            app_txt2 = (pdir / "appendix.tex").read_text(encoding="utf-8")
+            self.assertIn("In this example, $z + \\xi", app_txt2)
+            self.assertIn("$|z| \\le \\lambda$", app_txt2)
+
+            # 3. Export Word (.docx) + HTTP download endpoint
+            code, raw = invoke("POST", f"/api/projects/{pid}/export-docx", {"reveal": False})
+            self.assertEqual(code, 200)
+            dres = json.loads(raw.decode())
+            self.assertTrue(dres["ok"])
+            self.assertTrue(dres["filename"].endswith(".docx"))
+            with zipfile.ZipFile(dres["docx_path"], "r") as zf:
+                self.assertIn("word/document.xml", zf.namelist())
+            code, dl_bytes = invoke("GET", dres["download_url"])
+            self.assertEqual(code, 200)
+            self.assertTrue(dl_bytes.startswith(b"PK"))
+
+            # 4. Live compile-status endpoint
+            code, raw = invoke("GET", f"/api/compile-status?project_id={pid}")
+            self.assertEqual(code, 200)
+            self.assertIn("active", json.loads(raw.decode()))
+
+            # 5. Multi-page handwritten derivation OCR + verification report parsing
+            fake_png = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+            gem_client = LLMClient(LLMConfig(provider="gemini", api_key="AIza-fake", model="gemini-2.5-flash"))
+            fake_resp = {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": "\\begin{theorem}\n$a^2+b^2=c^2$.\n\\end{theorem}\n---REVIEW---\n第 2 步不等式方向正确，建议补充 $a,b>0$ 假设。"
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+            with mock.patch.object(gem_client, "_http_post_json", return_value=fake_resp) as m_post:
+                ocr = gem_client.vision_ocr(
+                    fake_png,
+                    mode="derivation",
+                    extra_images=[{"image_base64": fake_png, "mime_type": "image/png"}],
+                    verify_derivation=True,
+                )
+                self.assertEqual(ocr["page_count"], 2)
+                self.assertIn("\\begin{theorem}", str(ocr["latex"]))
+                self.assertIn("不等式方向正确", str(ocr["review_notes"]))
+                # Verify both image pages were sent in payload
+                sent_parts = m_post.call_args[0][1]["contents"][0]["parts"]
+                self.assertEqual(sum(1 for p in sent_parts if "inline_data" in p), 2)
+
+            # 6. End-to-end PDF full-text & bounding-box search via /api/pdf/search
+            bres = compile_tex(
+                r"\documentclass{article}\begin{document}Banach fixed point theorem and Hilbert space.\end{document}",
+                pdir,
+                ctx.build_root,
+                "search_sample.tex",
+                pdfrender_bin=ctx.pdfrender_bin,
+            )
+            self.assertTrue(bres.get("success"), f"PDF compile for search failed: {bres}")
+            code, raw = invoke("POST", "/api/pdf/search", {"build_id": bres["build_id"], "query": "Banach"})
+            self.assertEqual(code, 200)
+            sres = json.loads(raw.decode())
+            self.assertTrue(sres.get("ok"), f"PDF search failed: {sres}")
+            self.assertGreaterEqual(sres.get("count", 0), 1)
+            first_hit = sres["matches"][0]
+            self.assertEqual(first_hit["page"], 1)
+            self.assertGreaterEqual(first_hit["left_pct"], 0.0)
+            self.assertLessEqual(first_hit["left_pct"], 100.0)
 
 
 if __name__ == "__main__":

@@ -42,7 +42,7 @@ from .bilingual import (
 )
 from .compiler import compile_tex, detect_engines
 from .diff_tools import compute_visual_diff, generate_latexdiff_tex
-from .exporter import export_submission_zip
+from .exporter import detect_pandoc_bin, export_submission_zip, export_word_docx
 from .github_sync import (
     GITHUB_API_BASE,
     GITHUB_OAUTH_BASE,
@@ -56,8 +56,10 @@ from .github_sync import (
 from .health_check import run_paper_health_check
 from .linter import lint_latex
 from .llm import LLMClient, LLMConfig
+from .math_tools import run_project_math_rename, scan_project_math_index
 from .packages import analyze_packages, inject_missing_packages
 from .parser import parse_latex
+from .pdf_search import search_pdf_text
 from .sync import WorkspaceStore
 from .synctex import forward_sync, inverse_sync
 from .templates import LEGACY_DEMO_TEMPLATE_IDS, STARTER_TEMPLATE_IDS, TEMPLATES
@@ -91,6 +93,8 @@ class AppContext:
         self.relaunch_callback: Optional[object] = None
         self._oauth_lock = threading.Lock()
         self.pending_web_oauth: Dict[str, Dict[str, object]] = {}
+        self._compile_lock = threading.Lock()
+        self.compile_progress: Dict[str, Dict[str, object]] = {}
         if seed_demos:
             self._bootstrap_templates(LEGACY_DEMO_TEMPLATE_IDS)
         else:
@@ -584,10 +588,18 @@ def make_handler(ctx: AppContext):
                         "platform": sys.platform,
                         "engines": engines,
                         "pdfrender": has_raster,
+                        "pandoc": bool(detect_pandoc_bin()),
                         "settings": ctx.store.get_all_settings(),
                         "templates": ctx.list_all_templates(),
                     },
                 )
+                return
+
+            if path == "/api/compile-status":
+                pid = (qs.get("project_id") or ["_default"])[0]
+                with ctx._compile_lock:
+                    st = dict(ctx.compile_progress.get(pid) or {"active": False})
+                self._send_json(200, st)
                 return
 
             if path == "/api/templates":
@@ -856,18 +868,23 @@ def make_handler(ctx: AppContext):
                 self._send_bytes(200, img.read_bytes(), "image/png", cache="no-store", send_body=send_body)
                 return
 
-            m_export = re.fullmatch(r"/api/exports/([^/]+\.zip)", path)
+            m_export = re.fullmatch(r"/api/exports/([^/]+\.(?:zip|docx))", path)
             if m_export:
-                zfp = (ctx.export_root / m_export.group(1)).resolve()
-                if ctx.export_root.resolve() not in zfp.parents or not zfp.is_file():
-                    self._send_json(404, {"error": "导出包不存在"})
+                efp = (ctx.export_root / m_export.group(1)).resolve()
+                if ctx.export_root.resolve() not in efp.parents or not efp.is_file():
+                    self._send_json(404, {"error": "导出文件不存在"})
                     return
+                ctype = (
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    if efp.suffix.lower() == ".docx"
+                    else "application/zip"
+                )
                 self._send_bytes(
                     200,
-                    zfp.read_bytes(),
-                    "application/zip",
+                    efp.read_bytes(),
+                    ctype,
                     cache="no-store",
-                    extra_headers={"Content-Disposition": f'attachment; filename="{zfp.name}"'},
+                    extra_headers={"Content-Disposition": f'attachment; filename="{efp.name}"'},
                     send_body=send_body,
                 )
                 return
@@ -1018,17 +1035,106 @@ def make_handler(ctx: AppContext):
                         },
                     )
                 else:
-                    src_res = compile_tex(
-                        source,
-                        proj_dir,
-                        ctx.build_root,
-                        main_file,
-                        engine_pref,
-                        auto_pkgs,
-                        "src",
-                        ctx.pdfrender_bin,
-                    )
+                    prog_key = str(proj_id or "_default")
+
+                    def _on_progress(info: Dict[str, object]) -> None:
+                        with ctx._compile_lock:
+                            ctx.compile_progress[prog_key] = info
+
+                    _on_progress({"active": True, "stage": "starting", "detail": "正在准备编译环境…", "engine": engine_pref, "packages": [], "package_count": 0, "elapsed_ms": 0})
+                    try:
+                        src_res = compile_tex(
+                            source,
+                            proj_dir,
+                            ctx.build_root,
+                            main_file,
+                            engine_pref,
+                            auto_pkgs,
+                            "src",
+                            ctx.pdfrender_bin,
+                            progress_cb=_on_progress,
+                        )
+                    finally:
+                        with ctx._compile_lock:
+                            ctx.compile_progress[prog_key] = {"active": False, "stage": "done", "detail": ""}
                     self._send_json(200, {"source_build": src_res, "target_build": None, "translation": None})
+                return
+
+            # 3a-bis. PDF Full-Text & Bounding-Box Search
+            if path == "/api/pdf/search":
+                bid = str(body.get("build_id") or "").strip()
+                query = str(body.get("query") or "").strip()
+                if not bid:
+                    self._send_json(400, {"error": "缺少 build_id，请先编译 PDF"})
+                    return
+                bdir = (ctx.build_root / bid).resolve()
+                if ctx.build_root.resolve() not in bdir.parents or not bdir.is_dir():
+                    self._send_json(404, {"error": "编译产物不存在，请重新编译"})
+                    return
+                pdfs = sorted(bdir.glob("*.pdf"))
+                if not pdfs:
+                    self._send_json(404, {"error": "未找到已编译的 PDF"})
+                    return
+                res = search_pdf_text(pdfs[0], query, pdfrender_bin=ctx.pdfrender_bin)
+                self._send_json(200, res)
+                return
+
+            # 3a-ter. Project-Wide Math Symbol / Label / Theorem Index & Conflict Scanner
+            m_math_idx = re.fullmatch(r"/api/projects/([^/]+)/math-index", path)
+            if m_math_idx:
+                pid = m_math_idx.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                active_file = str(body.get("active_file") or "") or None
+                active_source = body.get("active_source")
+                res = scan_project_math_index(
+                    Path(str(proj["path"])),
+                    main_file=str(proj.get("main_file") or "main.tex"),
+                    active_file=active_file,
+                    active_source=str(active_source) if active_source is not None else None,
+                )
+                self._send_json(200, res)
+                return
+
+            # 3a-quater. Math-Mode-Aware Safe Symbol Rename (Preview or Apply with Safety Snapshot)
+            m_math_ren = re.fullmatch(r"/api/projects/([^/]+)/math-rename", path)
+            if m_math_ren:
+                pid = m_math_ren.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                apply_changes = bool(body.get("apply", False))
+                old_sym = str(body.get("old_symbol") or "").strip()
+                new_sym = str(body.get("new_symbol") or "").strip()
+                scope = str(body.get("scope") or "file").strip().lower()
+                cur_file = str(body.get("current_file") or proj.get("main_file") or "main.tex")
+                cur_src = body.get("current_source")
+                cursor_line = int(body.get("cursor_line") or 1)
+                if apply_changes:
+                    try:
+                        ctx.store.create_snapshot(pid, message=f"符号重命名前自动备份：{old_sym} -> {new_sym}")
+                    except Exception:
+                        pass
+                try:
+                    res = run_project_math_rename(
+                        project_dir=Path(str(proj["path"])),
+                        main_file=str(proj.get("main_file") or "main.tex"),
+                        old_sym=old_sym,
+                        new_sym=new_sym,
+                        scope=scope,
+                        current_file=cur_file,
+                        current_source=str(cur_src) if cur_src is not None else None,
+                        cursor_line=cursor_line,
+                        apply_changes=apply_changes,
+                    )
+                    if apply_changes and res.get("total_replacements"):
+                        ctx.store.touch_project(pid)
+                    self._send_json(200, res)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
                 return
 
             # 3b. SyncTeX Forward (TeX -> PDF) and Inverse (PDF -> TeX)
@@ -1241,14 +1347,22 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, res)
                 return
 
-            # 5b. Vision OCR: Screenshot -> LaTeX Formula or Booktabs Three-Line Table
+            # 5b. Vision OCR: Single or Multi-Page Screenshot -> LaTeX Formula / Table / Theorem+Proof Derivation
             if path == "/api/ai/vision-ocr":
                 t0 = time.time()
                 image_b64 = str(body.get("image_base64") or "").strip()
                 mime_type = str(body.get("mime_type") or "image/png").strip()
                 mode = str(body.get("mode") or "auto").strip().lower()
+                extra_images = body.get("extra_images") if isinstance(body.get("extra_images"), list) else None
+                verify_derivation = bool(body.get("verify_derivation", False))
                 client = LLMClient(ctx.llm_config())
-                res = client.vision_ocr(image_b64, mime_type=mime_type, mode=mode)
+                res = client.vision_ocr(
+                    image_b64,
+                    mime_type=mime_type,
+                    mode=mode,
+                    extra_images=extra_images,
+                    verify_derivation=verify_derivation,
+                )
                 self._send_json(200, {"ok": True, "elapsed_ms": int((time.time() - t0) * 1000), **res})
                 return
 
@@ -1606,6 +1720,26 @@ def make_handler(ctx: AppContext):
                 )
                 if reveal:
                     _reveal_file_in_os(Path(str(res["zip_path"])))
+                self._send_json(200, res)
+                return
+
+            # 7d. Export Word (.docx) with Pandoc native editable OMML math (or pure-Python fallback)
+            m_exp_docx = re.fullmatch(r"/api/projects/([^/]+)/export-docx", path)
+            if m_exp_docx:
+                proj_id = m_exp_docx.group(1)
+                proj = ctx.store.get_project(proj_id)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                reveal = bool(body.get("reveal", True))
+                res = export_word_docx(
+                    project_dir=Path(str(proj["path"])),
+                    export_dir=ctx.export_root,
+                    project_name=str(proj["name"]),
+                    main_file=str(proj.get("main_file") or "main.tex"),
+                )
+                if reveal and res.get("docx_path"):
+                    _reveal_file_in_os(Path(str(res["docx_path"])))
                 self._send_json(200, res)
                 return
 

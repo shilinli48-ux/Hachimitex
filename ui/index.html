@@ -210,9 +210,15 @@
         <div class="section-header section-collapsible">
           <span class="section-title-wrap">
             <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
-            章节大纲
+            大纲
           </span>
-          <span id="outlineBadge" class="pill-count">0</span>
+          <div class="outline-header-right">
+            <div class="segmented outline-mode-seg" id="outlineModeToggle">
+              <button type="button" class="seg-btn active" data-omode="sections" data-tip="章节大纲">节</button>
+              <button type="button" class="seg-btn" data-omode="theorems" data-tip="定理与引理索引">理</button>
+            </div>
+            <span id="outlineBadge" class="pill-count">0</span>
+          </div>
         </div>
         <div class="section-body">
           <div id="outlineTree" class="outline-tree">
@@ -371,6 +377,12 @@
         </div>
         <div class="fmt-spacer"></div>
         <div class="fmt-group">
+          <button type="button" class="fmt-btn" data-fmt="fold_proofs" data-tip="折叠所有证明块" aria-label="折叠证明">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h10M3 12h10M5.5 6.8 8 9.2l2.5-2.4"/></svg>
+          </button>
+          <button type="button" class="fmt-btn" data-fmt="math_tools" data-tip="符号表与安全重命名" aria-label="符号表与重命名">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M12.2 3.2H4.2l4.4 4.8-4.4 4.8h8"/></svg>
+          </button>
           <button type="button" class="fmt-btn" data-fmt="global_search" data-tip="全局查找|⇧⌘F" aria-label="全局查找">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.8" cy="6.8" r="3.8"/><path d="m9.8 9.8 3.2 3.2M2.5 12.8h4"/></svg>
           </button>
@@ -429,7 +441,21 @@
         <!-- Context-Aware LaTeX Autocomplete Popup (\cite, \ref, \begin, commands, figures) -->
         <div id="acPopup" class="ac-popup hidden" role="listbox"></div>
 
-        <!-- Cursor-Style Floating Inline Edit Bar (⌘I) -->
+        <!-- Ref / Cite Hover & Caret Peek Popover (Instant Equation / Theorem / BibTeX Preview) -->
+        <div id="refPeekPopover" class="ref-peek-popover hidden" role="dialog" aria-label="引用预览">
+          <div class="ref-peek-head">
+            <span id="refPeekBadge" class="badge badge-muted">REF</span>
+            <strong id="refPeekTitle" class="ref-peek-title"></strong>
+            <span id="refPeekLoc" class="ref-peek-loc"></span>
+            <button id="btnRefPeekJump" type="button" class="btn btn-xs btn-tinted">跳转定义 →</button>
+            <button id="btnCloseRefPeek" type="button" class="icon-btn icon-btn-xs" aria-label="关闭">
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3 3 6 6M9 3 3 9"/></svg>
+            </button>
+          </div>
+          <div id="refPeekBody" class="ref-peek-body"></div>
+        </div>
+
+        <!-- Floating Inline Edit Bar (⌘I) -->
         <div id="inlineEditBar" class="inline-edit-bar hidden" role="dialog" aria-label="AI 行内改写">
           <div class="inline-edit-head">
             <div class="inline-edit-title-wrap">
@@ -623,13 +649,25 @@
               <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="7" y1="3" x2="7" y2="11"/><line x1="3" y1="7" x2="11" y2="7"/></svg>
             </button>
           </div>
+          <button id="btnPdfSearchToggle" class="icon-btn icon-btn-sm" data-tip="搜索 PDF" aria-label="搜索 PDF">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="7" cy="7" r="4.2"/>
+              <path d="m10.3 10.3 3 3"/>
+            </svg>
+          </button>
+          <button id="btnPdfRegionAsk" class="icon-btn icon-btn-sm" data-tip="框选区域问 AI（亦可 ⇧+拖拽）" aria-label="框选问 AI">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 5.5V4a1.5 1.5 0 0 1 1.5-1.5h1.5M10.5 2.5H12A1.5 1.5 0 0 1 13.5 4v1.5M13.5 10.5V12a1.5 1.5 0 0 1-1.5 1.5h-1.5M5.5 13.5H4A1.5 1.5 0 0 1 2.5 12v-1.5"/>
+              <path d="M8 5.2 8.8 7.2 10.8 8 8.8 8.8 8 10.8 7.2 8.8 5.2 8 7.2 7.2 8 5.2Z"/>
+            </svg>
+          </button>
           <button id="btnPopoutPdfPane" class="icon-btn icon-btn-sm" data-tip="独立 PDF 窗口" aria-label="独立窗口">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9.5 2.5h4v4M13.5 2.5 8 8"/>
               <path d="M7.2 3.5H4a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 4 13.5h7a1.5 1.5 0 0 0 1.5-1.5V8.8"/>
             </svg>
           </button>
-          <button id="btnExportZip" class="icon-btn icon-btn-sm" data-tip="导出投稿包 (.zip)" aria-label="导出投稿包">
+          <button id="btnExportZip" class="icon-btn icon-btn-sm" data-tip="导出投稿包 / Word (.docx)" aria-label="导出投稿包或 Word">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <rect x="2.5" y="3" width="11" height="10" rx="1.8"/>
               <path d="M2.5 6.2h11M6.4 9.5h3.2"/>
@@ -641,6 +679,21 @@
             </svg>
           </button>
         </div>
+      </div>
+
+      <!-- Compact PDF In-Page Search Bar -->
+      <div id="pdfSearchBar" class="pdf-search-bar hidden">
+        <input id="pdfSearchInput" type="text" placeholder="在 PDF 中搜索关键词或定理名（Enter 下一个）…" autocomplete="off" />
+        <span id="pdfSearchCount" class="find-count">0/0</span>
+        <button id="btnPdfSearchPrev" type="button" class="icon-btn icon-btn-xs" data-tip="上一个" aria-label="上一个">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5 6 4.5 9 7.5"/></svg>
+        </button>
+        <button id="btnPdfSearchNext" type="button" class="icon-btn icon-btn-xs" data-tip="下一个" aria-label="下一个">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+        </button>
+        <button id="btnClosePdfSearch" type="button" class="icon-btn icon-btn-xs" data-tip="关闭" aria-label="关闭">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3 3 6 6M9 3 3 9"/></svg>
+        </button>
       </div>
 
       <!-- Subtle Single-Line Build Status Strip -->
@@ -1103,36 +1156,55 @@
     </div>
   </div>
 
-  <!-- Modal 6: Clean Submission / arXiv Source Archive Exporter (.zip) -->
+  <!-- Modal 6: Clean Submission (.zip) & Word (.docx) Exporter -->
   <div id="modalExportZip" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>导出投稿 / arXiv 干净源码包</h3>
+        <div class="bib-modal-title-row">
+          <h3>导出论文</h3>
+          <div class="segmented" id="exportModalTabs">
+            <button type="button" class="seg-btn active" data-exptab="zip">投稿 .zip (arXiv)</button>
+            <button type="button" class="seg-btn" data-exptab="docx">Word (.docx)</button>
+          </div>
+        </div>
         <button class="modal-close" data-close="modalExportZip" aria-label="关闭">
           <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
         </button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">一键生成符合 arXiv / IEEE / 期刊投稿要求的干净 <code>.zip</code> 源码压缩包：自动过滤 <code>.aux</code>、<code>.log</code>、<code>.synctex.gz</code>、<code>.git</code> 与临时 PDF，完整保留 <code>.tex</code>、<code>.cls</code>、<code>.sty</code>、<code>.bib</code> 与所有插图，不会修改你的原始项目文件。</p>
-        <div class="form-grid" style="gap:10px;">
-          <label class="bib-opt-check">
-            <input type="checkbox" id="chkExportStripComments" checked />
-            <span>自动剥离 <code>.tex</code> 中的 <code>%</code> 注释（推荐，防个人/审稿备注泄露；自动保留 <code>\%</code> 与代码块）</span>
-          </label>
-          <label class="bib-opt-check">
-            <input type="checkbox" id="chkExportIncludeBbl" checked />
-            <span>附带最近一次编译生成的 <code>.bbl</code> 文献文件（arXiv 投稿必需）</span>
-          </label>
-          <label class="bib-opt-check">
-            <input type="checkbox" id="chkExportReveal" checked />
-            <span>打包完成后在访达 / 文件管理器中显示</span>
-          </label>
+        <div id="exportTab-zip">
+          <p class="modal-desc">一键生成符合 arXiv / 数学期刊投稿要求的干净 <code>.zip</code> 源码包：自动过滤 <code>.aux</code>、<code>.log</code>、<code>.synctex.gz</code> 与临时 PDF，完整保留 <code>.tex</code>、<code>.cls</code>、<code>.sty</code>、<code>.bib</code> 与插图。</p>
+          <div class="form-grid" style="gap:10px;">
+            <label class="bib-opt-check">
+              <input type="checkbox" id="chkExportStripComments" checked />
+              <span>自动剥离 <code>.tex</code> 中的 <code>%</code> 注释（推荐，保留 <code>\%</code> 与代码块）</span>
+            </label>
+            <label class="bib-opt-check">
+              <input type="checkbox" id="chkExportIncludeBbl" checked />
+              <span>附带最近一次编译生成的 <code>.bbl</code> 文献文件（arXiv 必需）</span>
+            </label>
+            <label class="bib-opt-check">
+              <input type="checkbox" id="chkExportReveal" checked />
+              <span>打包完成后在文件管理器中显示</span>
+            </label>
+          </div>
+          <div id="exportZipResult" class="test-result hidden"></div>
         </div>
-        <div id="exportZipResult" class="test-result hidden"></div>
+
+        <div id="exportTab-docx" class="hidden">
+          <p class="modal-desc">一键将当前论文导出为 Word <code>.docx</code> 文档，方便写基金申请书、交开题报告或发给合作者审阅批注。</p>
+          <div id="docxPandocBadge" class="info-box" style="margin-bottom:10px;">正在检测本机 Pandoc 状态…</div>
+          <label class="bib-opt-check">
+            <input type="checkbox" id="chkExportDocxReveal" checked />
+            <span>导出完成后在文件管理器中显示</span>
+          </label>
+          <div id="exportDocxResult" class="test-result hidden" style="margin-top:10px;"></div>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-subtle" data-close="modalExportZip">关闭</button>
         <button id="btnConfirmExportZip" class="btn btn-primary">一键打包 .zip</button>
+        <button id="btnConfirmExportDocx" class="btn btn-primary hidden">导出 Word (.docx)</button>
       </div>
     </div>
   </div>
@@ -1276,7 +1348,7 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.4.1</span></div>
+                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.5.0</span></div>
                 <div class="setting-sub">仅拉取约 150 KB 增量代码包，1 秒升级，无需重新下载完整安装包</div>
               </div>
               <button id="btnCheckUpdateFromSettings" type="button" class="btn btn-tinted">检查更新</button>
@@ -1404,7 +1476,7 @@
         <div class="update-ver-card">
           <div class="update-ver-col">
             <span class="update-ver-label">当前版本</span>
-            <strong id="updateCurrentVer" class="update-ver-num">v0.4.1</strong>
+            <strong id="updateCurrentVer" class="update-ver-num">v0.5.0</strong>
           </div>
           <span class="update-ver-arrow">→</span>
           <div class="update-ver-col">
@@ -1445,33 +1517,39 @@
     <button type="button" class="file-ctx-item danger" data-act="delete">删除文件</button>
   </div>
 
-  <!-- Modal 11: AI Vision OCR (Screenshot -> LaTeX Formula / Booktabs Table) -->
+  <!-- Modal 11: AI Vision OCR (Single or Multi-Page Handwritten Derivation / Formula / Table -> LaTeX) -->
   <div id="modalVisionOcr" class="modal-backdrop hidden">
     <div class="modal-card modal-wide">
       <div class="modal-header">
-        <h3>截图转 LaTeX 公式 / 三线表（AI 视觉识别）</h3>
+        <h3>截图 / 手写推导转 LaTeX（支持多页）</h3>
         <button class="modal-close" data-close="modalVisionOcr" aria-label="关闭">
           <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
         </button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">直接在本窗口按 <code>⌘V</code> 粘贴公式或表格截图（或拖拽/选择图片），调用你已绑定的视觉大模型（Gemini / OpenAI / Claude / OpenRouter / 硅基流动 / Ollama 视觉模型）一键生成标准 LaTeX。</p>
+        <p class="modal-desc">可按 <code>⌘V</code> 连续粘贴或批量拖入最多 6 张截图、iPad 手写推导或黑板照片，一键转为可编译公式、三线表或完整 <code>theorem + proof</code> 代码。</p>
         <div class="ocr-top-controls">
           <div class="segmented" id="ocrModeGroup">
-            <button type="button" class="seg-btn active" data-ocrmode="auto">智能判断</button>
-            <button type="button" class="seg-btn" data-ocrmode="formula">数学公式</button>
-            <button type="button" class="seg-btn" data-ocrmode="table">三线表 (booktabs)</button>
+            <button type="button" class="seg-btn active" data-ocrmode="auto">智能</button>
+            <button type="button" class="seg-btn" data-ocrmode="formula">公式</button>
+            <button type="button" class="seg-btn" data-ocrmode="derivation">手写推导 / 证明</button>
+            <button type="button" class="seg-btn" data-ocrmode="table">三线表</button>
           </div>
           <label class="btn btn-xs btn-subtle" style="cursor:pointer;">
-            选择图片文件
-            <input id="ocrFileInput" type="file" accept="image/*" class="hidden" />
+            + 添加图片
+            <input id="ocrFileInput" type="file" accept="image/*" multiple class="hidden" />
           </label>
           <button id="btnRunVisionOcr" type="button" class="btn btn-primary" disabled>开始识别</button>
         </div>
+        <label id="ocrVerifyRow" class="bib-opt-check hidden" style="margin-bottom:8px;">
+          <input type="checkbox" id="chkOcrVerifyDeriv" checked />
+          <span>转成 LaTeX 时同步核查每步推导笔误、正负号与隐含假设</span>
+        </label>
         <div id="ocrDropZone" class="ocr-drop-zone" tabindex="0">
-          <div id="ocrDropPlaceholder" class="ocr-drop-placeholder">在此按 <strong>⌘V</strong> 粘贴截图，或拖入 PNG / JPG 公式与表格截图</div>
+          <div id="ocrDropPlaceholder" class="ocr-drop-placeholder">在此按 <strong>⌘V</strong> 粘贴截图，或拖入多张 PNG / JPG 公式、表格与手写推导照片</div>
           <img id="ocrPreviewImg" class="ocr-preview-img hidden" alt="待识别截图" />
         </div>
+        <div id="ocrPageStrip" class="ocr-page-strip hidden"></div>
         <div id="ocrStatusNote" class="info-box hidden" style="margin-top:10px;"></div>
         <div id="ocrResultWrap" class="hidden" style="margin-top:12px;">
           <div class="field-label-row" style="margin-bottom:6px;">
@@ -1480,6 +1558,7 @@
           </div>
           <div id="ocrMathPreview" class="ocr-math-preview hidden"></div>
           <textarea id="ocrResultCode" class="ocr-result-code" rows="6" spellcheck="false"></textarea>
+          <div id="ocrReviewCard" class="ocr-review-card hidden"></div>
         </div>
       </div>
       <div class="modal-footer modal-footer-between">
@@ -1646,10 +1725,73 @@
     </div>
   </div>
 
+  <!-- Modal 17: Mathematics Notation Table, Conflict Detector & Math-Aware Safe Symbol Rename -->
+  <div id="modalMathTools" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <div class="bib-modal-title-row">
+          <h3>数学符号表与安全重命名</h3>
+          <div class="segmented" id="mathToolsTabs">
+            <button type="button" class="seg-btn active" data-mathtab="notation">符号表与冲突</button>
+            <button type="button" class="seg-btn" data-mathtab="rename">数学安全重命名</button>
+          </div>
+        </div>
+        <button class="modal-close" data-close="modalMathTools" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="mathTab-notation">
+          <div class="math-tools-top">
+            <span id="mathToolsSummary" class="muted-hint" style="padding:0;">正在扫描全项目数学符号与自定义宏…</span>
+            <div style="display:flex;gap:8px;">
+              <button id="btnInsertNotationTable" type="button" class="btn btn-xs btn-tinted">插入符号表 (booktabs)</button>
+              <button id="btnAiCheckNotation" type="button" class="btn btn-xs btn-primary">AI 深度核查冲突</button>
+            </div>
+          </div>
+          <div id="mathConflictsBox" class="math-conflicts-box"></div>
+          <div class="math-tools-grid">
+            <div>
+              <div class="math-sub-head">自定义宏（<code>\newcommand</code> / <code>\DeclareMathOperator</code>）</div>
+              <div id="mathMacrosList" class="math-list-box"></div>
+            </div>
+            <div>
+              <div class="math-sub-head">高频数学符号（点击任意符号即可安全重命名）</div>
+              <div id="mathSymbolsList" class="math-list-box"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="mathTab-rename" class="hidden">
+          <p class="modal-desc">仅在数学模式（<code>$...$</code> / <code>equation</code> / <code>align</code>）内按严格词边界替换符号，<strong>绝不误伤正文英文单词、注释或 <code>\label</code>/<code>\ref</code></strong>（如改 <code>\eps</code> 不会误伤 <code>\epsilon</code>）。</p>
+          <div class="math-rename-bar">
+            <input id="mathRenameOld" type="text" placeholder="原符号（如 \eps、\alpha、u_n、x）" autocomplete="off" spellcheck="false" />
+            <span class="math-rename-arrow">→</span>
+            <input id="mathRenameNew" type="text" placeholder="目标符号（如 \varepsilon、\beta、v_n）" autocomplete="off" spellcheck="false" />
+            <select id="mathRenameScope" class="select-apple">
+              <option value="section">当前定理 / 章节</option>
+              <option value="file" selected>当前文件</option>
+              <option value="project">整个项目 (.tex)</option>
+            </select>
+            <button id="btnPreviewMathRename" type="button" class="btn btn-tinted">预览 Diff</button>
+            <button id="btnApplyMathRename" type="button" class="btn btn-primary" disabled>应用重命名</button>
+          </div>
+          <div id="mathRenamePreview" class="math-rename-preview">
+            <div class="muted-hint">输入原符号与目标符号后点「预览 Diff」，确认无误再应用（应用前自动备份快照）。</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-subtle" data-close="modalMathTools">完成</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/math_render.js"></script>
   <script src="/static/reference.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/pro_features.js"></script>
   <script src="/static/ai_agent.js"></script>
+  <script src="/static/math_studio.js"></script>
 </body>
 </html>

@@ -3237,7 +3237,7 @@ body.theme-dark .file-ctx-menu {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
 }
 
-/* ---------- Module A: "Cursor for LaTeX" AI Research Agent Drawer (⌘L) & Inline Edit (⌘I) ---------- */
+/* ---------- Module A: AI Research Assistant Drawer (⌘L) & Inline Edit (⌘I) ---------- */
 .icon-btn-ai.active {
   background: var(--accent-soft);
   color: var(--primary);
@@ -3686,7 +3686,7 @@ body.ai-drawer-open .ai-drawer {
   white-space: nowrap;
 }
 
-/* Cursor-Style Floating Inline Edit Bar (⌘I) */
+/* Floating Inline Edit Bar (⌘I) */
 .inline-edit-bar {
   position: absolute;
   top: 14px;
@@ -3789,4 +3789,321 @@ body.theme-dark .inline-edit-bar {
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* ---------- Math Studio Upgrades: Brackets, Folding, Theorem Outline, Peek, PDF Search/Region ---------- */
+.hl-bracket-match {
+  background: rgba(0, 122, 255, 0.24);
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px rgba(0, 122, 255, 0.55);
+}
+.hl-bracket-mismatch {
+  background: rgba(255, 59, 48, 0.26);
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px rgba(255, 59, 48, 0.72);
+}
+.hl-fold-marker {
+  color: var(--primary);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.outline-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.outline-mode-seg {
+  padding: 1px;
+  border-radius: 6px;
+}
+.outline-mode-seg .seg-btn {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  min-height: 18px;
+}
+.thm-kind-chip {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--primary);
+}
+.thm-kind-chip.thm-lemma,
+.thm-kind-chip.thm-lem { background: rgba(88, 86, 214, 0.13); color: #5856d6; }
+.thm-kind-chip.thm-definition,
+.thm-kind-chip.thm-defn { background: rgba(52, 199, 89, 0.14); color: #248a3d; }
+.thm-kind-chip.thm-assumption,
+.thm-kind-chip.thm-assump { background: rgba(255, 149, 0, 0.15); color: #c96a00; }
+.thm-kind-chip.thm-remark,
+.thm-kind-chip.thm-rem { background: var(--surface-2); color: var(--text-muted); }
+
+/* Floating Ref / Cite Peek Popover */
+.ref-peek-popover {
+  position: absolute;
+  left: 52px;
+  right: 18px;
+  bottom: 14px;
+  z-index: 35;
+  max-width: 560px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.16);
+  overflow: hidden;
+}
+.ref-peek-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.ref-peek-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.ref-peek-loc {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.ref-peek-body {
+  padding: 10px 12px;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.ref-peek-bib-title { font-weight: 600; margin-bottom: 3px; }
+.ref-peek-bib-meta { font-size: 11.5px; color: var(--text-muted); }
+
+/* PDF Search Strip, Highlight Boxes & Region Box-Select Marquee */
+.pdf-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+.pdf-search-bar input {
+  flex: 1;
+  min-width: 120px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 12px;
+  color: var(--text);
+  outline: none;
+}
+.pdf-search-bar input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.pdf-search-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+}
+.pdf-search-box {
+  position: absolute;
+  background: rgba(255, 204, 0, 0.36);
+  border-radius: 2px;
+}
+.pdf-search-box.active {
+  background: rgba(255, 149, 0, 0.48);
+  outline: 1.5px solid rgba(255, 120, 0, 0.9);
+}
+.pdf-page-wrap.region-select-mode {
+  cursor: crosshair !important;
+}
+.pdf-region-marquee {
+  position: absolute;
+  z-index: 12;
+  background: rgba(0, 122, 255, 0.16);
+  border: 1.5px solid var(--primary);
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+/* Multi-Page Vision OCR Strip & Verification Report */
+.ocr-page-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  overflow-x: auto;
+  padding: 4px 2px;
+}
+.ocr-page-thumb {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.ocr-page-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ocr-page-idx {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+}
+.ocr-page-rm {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.ocr-review-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.ocr-review-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+  color: var(--primary);
+}
+
+/* Math Tools Modal (Notation Table & Safe Symbol Rename) */
+.math-tools-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.math-tools-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.math-sub-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+.math-list-box {
+  max-height: 290px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.math-sym-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 12px;
+}
+.math-sym-row:hover {
+  border-color: var(--primary);
+}
+.math-sym-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.math-sym-glyph {
+  min-width: 24px;
+  text-align: center;
+  font-size: 13px;
+}
+.math-sym-def {
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.math-rename-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.math-rename-bar input {
+  flex: 1;
+  min-width: 150px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--text);
+  outline: none;
+}
+.math-rename-bar input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.math-rename-arrow {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.math-rename-preview {
+  max-height: 320px;
+  overflow-y: auto;
+}
+.math-diff-pair {
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
 }

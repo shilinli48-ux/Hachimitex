@@ -3,13 +3,82 @@ import PDFKit
 import CoreGraphics
 import ImageIO
 
-// Native macOS PDFKit -> high-DPI PNG renderer for crisp paginated preview & SyncTeX.
-// Usage: pdfrender <input.pdf> <output_dir> [scale=2.0]
+// Native macOS PDFKit -> high-DPI PNG renderer & full-text bounding-box search.
+// Usage:
+//   pdfrender <input.pdf> <output_dir> [scale=2.0]
+//   pdfrender --search <input.pdf> <query>
 
 let args = CommandLine.arguments
 guard args.count >= 3 else {
-    fputs("Usage: pdfrender <input.pdf> <output_dir> [scale]\n", stderr)
+    fputs("Usage: pdfrender <input.pdf> <output_dir> [scale] | pdfrender --search <input.pdf> <query>\n", stderr)
     exit(1)
+}
+
+if args[1] == "--search" {
+    guard args.count >= 4 else {
+        fputs("Usage: pdfrender --search <input.pdf> <query>\n", stderr)
+        exit(1)
+    }
+    let pdfPath = args[2]
+    let query = args[3]
+    guard let doc = PDFDocument(url: URL(fileURLWithPath: pdfPath)) else {
+        fputs("Failed to open PDF: \(pdfPath)\n", stderr)
+        exit(2)
+    }
+    var matches: [[String: Any]] = []
+    if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let selections = doc.findString(query, withOptions: [.caseInsensitive])
+        for sel in selections.prefix(120) {
+            guard let page = sel.pages.first else { continue }
+            let pageIdx = doc.index(for: page)
+            var boxType: PDFDisplayBox = .cropBox
+            var rawBounds = page.bounds(for: .cropBox)
+            if rawBounds.width < 1 || rawBounds.height < 1 {
+                boxType = .mediaBox
+                rawBounds = page.bounds(for: .mediaBox)
+            }
+            let xf = page.transform(for: boxType)
+            let displayRect = rawBounds.applying(xf).standardized
+            let ptW = max(1.0, Double(displayRect.width))
+            let ptH = max(1.0, Double(displayRect.height))
+
+            let selBounds = sel.bounds(for: page).applying(xf).standardized
+            let leftPct = max(0.0, min(100.0, ((Double(selBounds.minX - displayRect.minX)) / ptW) * 100.0))
+            // PDFKit Y is bottom-up; convert to top-down HTML percentage
+            let topPct = max(0.0, min(100.0, ((Double(displayRect.maxY - selBounds.maxY)) / ptH) * 100.0))
+            let widthPct = max(0.8, min(100.0 - leftPct, (Double(selBounds.width) / ptW) * 100.0))
+            let heightPct = max(0.8, min(100.0 - topPct, (Double(selBounds.height) / ptH) * 100.0))
+
+            // Build surrounding snippet from page text
+            var snippet = sel.string ?? query
+            if let pageStr = page.string, let range = pageStr.range(of: query, options: .caseInsensitive) {
+                let sIdx = pageStr.index(range.lowerBound, offsetBy: -28, limitedBy: pageStr.startIndex) ?? pageStr.startIndex
+                let eIdx = pageStr.index(range.upperBound, offsetBy: 42, limitedBy: pageStr.endIndex) ?? pageStr.endIndex
+                snippet = String(pageStr[sIdx..<eIdx]).replacingOccurrences(of: "\n", with: " ")
+            }
+
+            matches.append([
+                "page": pageIdx + 1,
+                "snippet": snippet,
+                "left_pct": (leftPct * 100.0).rounded() / 100.0,
+                "top_pct": (topPct * 100.0).rounded() / 100.0,
+                "width_pct": (widthPct * 100.0).rounded() / 100.0,
+                "height_pct": (heightPct * 100.0).rounded() / 100.0
+            ])
+        }
+    }
+    let outObj: [String: Any] = [
+        "ok": true,
+        "query": query,
+        "count": matches.count,
+        "matches": matches,
+        "backend": "macos-pdfkit"
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: outObj, options: []),
+       let str = String(data: data, encoding: .utf8) {
+        print(str)
+    }
+    exit(0)
 }
 
 let pdfPath = args[1]

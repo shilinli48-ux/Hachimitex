@@ -842,8 +842,15 @@ class LLMClient:
             },
         )
 
-    def vision_ocr(self, image_b64: str, mime_type: str = "image/png", mode: str = "auto") -> Dict[str, str]:
-        """Recognize a screenshot of a formula or table into clean LaTeX using the user's bound multimodal LLM."""
+    def vision_ocr(
+        self,
+        image_b64: str,
+        mime_type: str = "image/png",
+        mode: str = "auto",
+        extra_images: Optional[List[Dict[str, str]]] = None,
+        verify_derivation: bool = False,
+    ) -> Dict[str, object]:
+        """Recognize single or multi-page screenshots of formulas, tables, or handwritten math derivations into clean LaTeX."""
         provider = self.config.provider.lower()
         protocol = self.config.effective_protocol()
         clean_key = self._clean_api_key(self.config.api_key)
@@ -873,30 +880,51 @@ class LLMClient:
                 "(\\begin{table}[htbp] ... \\toprule ... \\midrule ... \\bottomrule ... \\end{table}).\n"
                 "Rules: preserve math symbols inside $...$, escape special characters, output ONLY the LaTeX code with no markdown fences or commentary."
             ),
+            "derivation": (
+                "You are a senior mathematician transcribing one or more pages of handwritten mathematical derivations, iPad notes, or blackboard photos into publication-grade LaTeX.\n"
+                "Requirements:\n"
+                "1. Combine all pages seamlessly in order into clean structured LaTeX using `\\begin{theorem}...\\end{theorem}` / `\\begin{lemma}...\\end{lemma}` and `\\begin{proof}...\\begin{align}...\\end{align}\\end{proof}` where appropriate.\n"
+                "2. Standardize notation consistently across all pages, use `\\eqref` / `\\label` for key intermediate steps, and prefer `\\mathbb`, `\\mathcal`, `\\mathrm{d}`, `\\langle ... \\rangle`.\n"
+                + (
+                    "3. After the LaTeX code, output a line containing ONLY `---REVIEW---` followed by a concise Chinese verification report checking each derivation step for algebraic/sign slips, missing regularity/boundary assumptions, or notation mismatches.\n"
+                    if verify_derivation
+                    else "3. Output ONLY clean LaTeX code with no markdown fences or commentary."
+                )
+            ),
             "auto": (
-                "Inspect this screenshot carefully.\n"
-                "- If it contains a table, transcribe it into a clean LaTeX `booktabs` three-line table (\\begin{table}[htbp]...\\end{table}).\n"
-                "- If it contains a mathematical formula/derivation, transcribe it into clean LaTeX (\\begin{equation}...\\end{equation} or \\begin{align}...\\end{align}).\n"
+                "Inspect these image(s) carefully.\n"
+                "- If they contain a table, transcribe into a clean LaTeX `booktabs` three-line table (\\begin{table}[htbp]...\\end{table}).\n"
+                "- If they contain multi-step handwritten math derivations/proofs, transcribe into clean `\\begin{theorem}/\\begin{proof}/\\begin{align}` LaTeX.\n"
+                "- If they contain a formula, transcribe into clean LaTeX (\\begin{equation}...\\end{equation} or \\begin{align}...\\end{align}).\n"
                 "- Otherwise transcribe the academic text/code into clean LaTeX.\n"
                 "Output ONLY the pure LaTeX code without markdown code fences or explanations."
             ),
         }.get(mode, "Transcribe the formula or table in this image into clean LaTeX code only, without markdown fences.")
+
+        # Normalize primary + optional multi-page images into [(mime, raw_b64), ...]
+        img_list: List[Tuple[str, str]] = [(mime_type, raw_b64)]
+        for extra in extra_images or []:
+            if not isinstance(extra, dict):
+                continue
+            eb64 = str(extra.get("image_base64") or extra.get("data_url") or "").strip()
+            emime = str(extra.get("mime_type") or "image/png").strip()
+            if eb64.startswith("data:") and "," in eb64:
+                hdr, eb64 = eb64.split(",", 1)
+                if ";" in hdr and ":" in hdr:
+                    emime = hdr.split(":", 1)[1].split(";", 1)[0].strip() or emime
+            if eb64:
+                img_list.append((emime, eb64))
 
         if protocol == "gemini":
             model = self.config.effective_model()
             base = self.config.effective_base_url()
             url = f"{base}/models/{model}:generateContent"
             headers = {"Content-Type": "application/json", "x-goog-api-key": clean_key}
+            g_parts: List[Dict[str, object]] = [{"text": task_prompt}]
+            for im_mime, im_b64 in img_list:
+                g_parts.append({"inline_data": {"mime_type": im_mime, "data": im_b64}})
             payload = {
-                "contents": [
-                    {
-                        "role": "user",
-                        "parts": [
-                            {"text": task_prompt},
-                            {"inline_data": {"mime_type": mime_type, "data": raw_b64}},
-                        ],
-                    }
-                ],
+                "contents": [{"role": "user", "parts": g_parts}],
                 "generationConfig": {"temperature": 0.1},
             }
             resp = self._http_post_json(url, payload, headers)
@@ -912,19 +940,16 @@ class LLMClient:
                 "x-api-key": clean_key,
                 "anthropic-version": "2023-06-01",
             }
+            c_content: List[Dict[str, object]] = [
+                {"type": "image", "source": {"type": "base64", "media_type": im_mime, "data": im_b64}}
+                for im_mime, im_b64 in img_list
+            ]
+            c_content.append({"type": "text", "text": task_prompt})
             payload = {
                 "model": self.config.effective_model(),
                 "max_tokens": 4096,
                 "temperature": 0.1,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "image", "source": {"type": "base64", "media_type": mime_type, "data": raw_b64}},
-                            {"type": "text", "text": task_prompt},
-                        ],
-                    }
-                ],
+                "messages": [{"role": "user", "content": c_content}],
             }
             resp = self._http_post_json(url, payload, headers)
             raw_out = "".join(
@@ -941,18 +966,13 @@ class LLMClient:
             if provider == "openrouter":
                 headers["HTTP-Referer"] = "https://hachimitex.pages.dev"
                 headers["X-Title"] = "Hachimitex"
+            o_content: List[Dict[str, object]] = [{"type": "text", "text": task_prompt}]
+            for im_mime, im_b64 in img_list:
+                o_content.append({"type": "image_url", "image_url": {"url": f"data:{im_mime};base64,{im_b64}"}})
             payload = {
                 "model": self.config.effective_model(),
                 "temperature": 0.1,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": task_prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{raw_b64}"}},
-                        ],
-                    }
-                ],
+                "messages": [{"role": "user", "content": o_content}],
             }
             resp = self._http_post_json(url, payload, headers)
             choices = resp.get("choices")
@@ -963,9 +983,16 @@ class LLMClient:
             raise RuntimeError(f"当前服务商 {provider} 暂不支持视觉识图")
 
         cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw_out, flags=re.IGNORECASE).strip()
+        review_notes = ""
+        if "---REVIEW---" in cleaned:
+            latex_part, review_part = cleaned.split("---REVIEW---", 1)
+            cleaned = latex_part.strip()
+            review_notes = review_part.strip()
         cleaned = re.sub(r"^```(?:latex|tex)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE).strip()
         return {
             "latex": cleaned,
+            "review_notes": review_notes,
+            "page_count": len(img_list),
             "mode": f"{provider}:{self.config.effective_model()}",
         }
 

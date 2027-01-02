@@ -10,11 +10,16 @@ Builds a clean `.zip` package ready for arXiv, IEEE, ACM, or journal submission:
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import sys
 import time
 import zipfile
 from pathlib import Path
 from typing import Dict, List, Optional
+from xml.sax.saxutils import escape as xml_escape
 
 SKIP_DIRS = {".git", "_build", "__pycache__", ".vscode", ".idea", "node_modules"}
 SKIP_EXTS = {
@@ -202,4 +207,221 @@ def export_submission_zip(
         "included_bbl": included_bbl,
         "size_bytes": zip_path.stat().st_size,
         "files": included_files,
+    }
+
+
+def detect_pandoc_bin() -> Optional[str]:
+    """Locate pandoc executable on macOS / Windows / Linux."""
+    found = shutil.which("pandoc")
+    if found:
+        return found
+    if sys.platform == "darwin":
+        for cand in ("/opt/homebrew/bin/pandoc", "/usr/local/bin/pandoc"):
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return cand
+    elif sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA", "")
+        prog = os.environ.get("ProgramFiles", r"C:\Program Files")
+        for cand in (
+            os.path.join(local, "Pandoc", "pandoc.exe"),
+            os.path.join(prog, "Pandoc", "pandoc.exe"),
+            os.path.join(str(Path.home()), "scoop", "shims", "pandoc.exe"),
+        ):
+            if cand and os.path.isfile(cand):
+                return cand
+    return None
+
+
+def _latex_to_docx_blocks(tex: str) -> List[Dict[str, str]]:
+    """Lightweight structured LaTeX -> paragraphs/headings/equations extractor for pure-Python DOCX fallback."""
+    cleaned = strip_latex_comments(tex)
+    m_doc = re.search(r"\\begin\{document\}([\s\S]*?)\\end\{document\}", cleaned)
+    preamble = cleaned[: m_doc.start()] if m_doc else ""
+    body = m_doc.group(1) if m_doc else cleaned
+
+    blocks: List[Dict[str, str]] = []
+    m_title = re.search(r"\\title(?:\[[^\]]*\])?\{([\s\S]*?)\}", preamble)
+    if m_title:
+        t_clean = re.sub(r"\\[a-zA-Z]+\*?|\{|\}|\\\\", " ", m_title.group(1))
+        t_clean = re.sub(r"\s+", " ", t_clean).strip()
+        if t_clean:
+            blocks.append({"kind": "title", "text": t_clean})
+
+    m_auth = re.search(r"\\author(?:\[[^\]]*\])?\{([\s\S]*?)\}", preamble)
+    if m_auth:
+        a_clean = re.sub(r"\\thanks\{[^{}]*\}|\\[a-zA-Z]+\*?|\{|\}|\\\\", " ", m_auth.group(1))
+        a_clean = re.sub(r"\s+", " ", a_clean).strip()
+        if a_clean:
+            blocks.append({"kind": "subtitle", "text": a_clean})
+
+    chunks = re.split(r"\n\s*\n+", body.strip())
+    for ch in chunks:
+        s = ch.strip()
+        if not s or s.startswith(("\\maketitle", "\\bibliographystyle", "\\bibliography", "\\tableofcontents")):
+            continue
+        m_sec = re.match(r"\\(section|subsection|subsubsection)\*?\{([^{}]+)\}([\s\S]*)", s)
+        if m_sec:
+            lvl = {"section": "h1", "subsection": "h2", "subsubsection": "h3"}[m_sec.group(1)]
+            blocks.append({"kind": lvl, "text": m_sec.group(2).strip()})
+            rest = m_sec.group(3).strip()
+            if rest:
+                s = rest
+            else:
+                continue
+        readable = re.sub(r"\\label\{[^{}]*\}", "", s)
+        readable = re.sub(r"\\eqref\{([^{}]*)\}", r"(\1)", readable)
+        readable = re.sub(r"\\ref\{([^{}]*)\}", r"[\1]", readable)
+        readable = re.sub(r"\\cite[a-zA-Z]*(?:\[[^\]]*\])*\{([^{}]*)\}", r"[\1]", readable)
+        readable = re.sub(r"\\(?:textbf|textit|emph|texttt|textrm)\{([^{}]*)\}", r"\1", readable)
+        readable = re.sub(
+            r"\\begin\{(theorem|lemma|proposition|corollary|definition|assumption|remark|proof)\}(?:\[([^\]]*)\])?",
+            lambda m: "[" + m.group(1).capitalize() + (f" ({m.group(2)})" if m.group(2) else "") + "] ",
+            readable,
+        )
+        readable = re.sub(r"\\end\{(theorem|lemma|proposition|corollary|definition|assumption|remark|proof|abstract)\}", "", readable)
+        readable = re.sub(r"\\begin\{abstract\}", "Abstract: ", readable)
+        readable = re.sub(r"\s+", " ", readable).strip()
+        if readable:
+            is_eq = s.startswith(("\\begin{equation", "\\begin{align", "\\[", "$$"))
+            blocks.append({"kind": "equation" if is_eq else "para", "text": readable})
+    return blocks
+
+
+def _write_minimal_docx(docx_path: Path, blocks: List[Dict[str, str]]) -> None:
+    """Write a standards-compliant OOXML `.docx` archive with zero external dependencies."""
+    p_xml: List[str] = []
+    for blk in blocks:
+        kind = blk.get("kind", "para")
+        txt = xml_escape(blk.get("text", ""))
+        if kind == "title":
+            p_xml.append(
+                f'<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="160"/></w:pPr>'
+                f'<w:r><w:rPr><w:b/><w:sz w:val="34"/></w:rPr><w:t>{txt}</w:t></w:r></w:p>'
+            )
+        elif kind == "subtitle":
+            p_xml.append(
+                f'<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="240"/></w:pPr>'
+                f'<w:r><w:rPr><w:color w:val="555555"/><w:sz w:val="21"/></w:rPr><w:t>{txt}</w:t></w:r></w:p>'
+            )
+        elif kind in {"h1", "h2", "h3"}:
+            sz = {"h1": "28", "h2": "24", "h3": "22"}[kind]
+            p_xml.append(
+                f'<w:p><w:pPr><w:spacing w:before="220" w:after="100"/></w:pPr>'
+                f'<w:r><w:rPr><w:b/><w:sz w:val="{sz}"/></w:rPr><w:t>{txt}</w:t></w:r></w:p>'
+            )
+        elif kind == "equation":
+            p_xml.append(
+                f'<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="100" w:after="100"/></w:pPr>'
+                f'<w:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:sz w:val="21"/></w:rPr>'
+                f'<w:t xml:space="preserve">{txt}</w:t></w:r></w:p>'
+            )
+        else:
+            p_xml.append(
+                f'<w:p><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr>'
+                f'<w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">{txt}</w:t></w:r></w:p>'
+            )
+
+    document_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body>"
+        + "".join(p_xml)
+        + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>'
+        "</w:body></w:document>"
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        "</Types>"
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        "</Relationships>"
+    )
+    with zipfile.ZipFile(docx_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types.encode("utf-8"))
+        zf.writestr("_rels/.rels", root_rels.encode("utf-8"))
+        zf.writestr("word/document.xml", document_xml.encode("utf-8"))
+
+
+def export_word_docx(
+    project_dir: Path,
+    export_dir: Path,
+    project_name: str,
+    main_file: str = "main.tex",
+) -> Dict[str, object]:
+    """Export LaTeX project to Word `.docx` (uses Pandoc for native editable OMML math & bibliography,
+    falling back gracefully to built-in pure-Python DOCX generator when Pandoc is not installed).
+    """
+    if not project_dir.is_dir():
+        raise ValueError(f"项目目录不存在: {project_dir}")
+    main_path = (project_dir / main_file).resolve()
+    if not main_path.is_file():
+        raise ValueError(f"主文件不存在: {main_file}")
+
+    export_dir.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", (project_name or "paper")).strip("_") or "paper"
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    docx_name = f"{slug}_{stamp}.docx"
+    docx_path = export_dir / docx_name
+
+    pandoc = detect_pandoc_bin()
+    if pandoc:
+        cmd = [
+            pandoc,
+            str(main_path.name),
+            "-o",
+            str(docx_path),
+            "--from=latex",
+            "--to=docx",
+            f"--resource-path={project_dir}",
+        ]
+        bibs = sorted(project_dir.glob("*.bib"))
+        if bibs:
+            cmd.extend(["--citeproc", f"--bibliography={bibs[0].name}"])
+
+        extra_kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if sys.platform == "win32" else {}
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(project_dir),
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+                **extra_kw,
+            )
+            if proc.returncode == 0 and docx_path.is_file() and docx_path.stat().st_size > 0:
+                return {
+                    "ok": True,
+                    "backend": "pandoc",
+                    "native_math": True,
+                    "docx_path": str(docx_path),
+                    "filename": docx_name,
+                    "download_url": f"/api/exports/{docx_name}",
+                    "size_bytes": docx_path.stat().st_size,
+                    "message": "已通过 Pandoc 导出 Word（.docx），数学公式已转为 Word 原生可编辑公式（OMML）。",
+                }
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+    raw_tex = main_path.read_text(encoding="utf-8", errors="replace")
+    blocks = _latex_to_docx_blocks(raw_tex)
+    _write_minimal_docx(docx_path, blocks)
+    install_hint = "brew install pandoc" if sys.platform == "darwin" else "winget install JohnMacFarlane.Pandoc"
+    return {
+        "ok": True,
+        "backend": "builtin-fallback",
+        "native_math": False,
+        "docx_path": str(docx_path),
+        "filename": docx_name,
+        "download_url": f"/api/exports/{docx_name}",
+        "size_bytes": docx_path.stat().st_size if docx_path.exists() else 0,
+        "message": f"已使用内置兼容模式导出 Word（.docx）。如需将所有公式转为 Word 原生可编辑公式，请安装 Pandoc（{install_hint}）后重导即可自动升级。",
     }

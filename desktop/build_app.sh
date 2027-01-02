@@ -79,9 +79,9 @@ cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
   <key>CFBundleIdentifier</key>
   <string>ai.hachimitex.app</string>
   <key>CFBundleVersion</key>
-  <string>0.4.1</string>
+  <string>0.5.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.4.1</string>
+  <string>0.5.0</string>
   <key>CFBundleExecutable</key>
   <string>Hachimitex</string>
   <key>CFBundleIconFile</key>
@@ -102,6 +102,17 @@ cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
 EOF
 
 touch "$APP_BUNDLE"
+
+# Optional Apple Developer ID code-signing (auto-enabled when APPLE_SIGN_IDENTITY is set)
+if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
+  echo "[3.5/4] Signing with Apple Developer ID: $APPLE_SIGN_IDENTITY"
+  codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/bin/pdfrender"
+  if [ -f "$APP_BUNDLE/Contents/Resources/bin/tectonic" ]; then
+    codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/bin/tectonic"
+  fi
+  codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$APP_BUNDLE"
+  codesign --verify --deep --strict "$APP_BUNDLE"
+fi
 
 echo "[4/4] Done! Built standalone macOS desktop app:"
 echo "  $APP_BUNDLE"

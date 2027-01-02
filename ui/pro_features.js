@@ -411,6 +411,10 @@
           openVisionOcrModal();
         } else if (act === "inline_edit") {
           window.HachimitexAgent?.openInlineEdit?.();
+        } else if (act === "fold_proofs") {
+          App.toggleFoldProofs?.();
+        } else if (act === "math_tools") {
+          window.HachimitexMathStudio?.openMathToolsModal?.("notation");
         } else if (act === "global_search") {
           openGlobalSearch();
         } else if (act === "comment") {
@@ -451,32 +455,113 @@
   }
 
   /* =========================================================================
-   * 3. AI Vision OCR Modal (Screenshot -> LaTeX Formula / Booktabs Table)
+   * 3. AI Vision OCR Modal (Single or Multi-Page Handwritten Derivation -> LaTeX)
    * ========================================================================= */
+  proState.ocrImages = []; // [{id, dataUrl, mime}]
+
   function setOcrMode(mode) {
     proState.ocrMode = mode;
     document.querySelectorAll("#ocrModeGroup .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.ocrmode === mode);
     });
+    if ($("ocrVerifyRow")) {
+      $("ocrVerifyRow").classList.toggle("hidden", mode !== "derivation");
+    }
+  }
+
+  function renderOcrPagesUI() {
+    const imgs = proState.ocrImages || [];
+    const primary = imgs[0] || null;
+    proState.ocrImageDataUrl = primary ? primary.dataUrl : "";
+    proState.ocrMimeType = primary ? primary.mime : "image/png";
+
+    const imgEl = $("ocrPreviewImg");
+    const ph = $("ocrDropPlaceholder");
+    const btn = $("btnRunVisionOcr");
+    const strip = $("ocrPageStrip");
+
+    if (primary) {
+      imgEl.src = imgs[imgs.length - 1].dataUrl;
+      imgEl.classList.remove("hidden");
+      ph.classList.add("hidden");
+      btn.disabled = false;
+      btn.textContent = imgs.length > 1 ? `识别全部 ${imgs.length} 页` : "开始识别";
+    } else {
+      imgEl.src = "";
+      imgEl.classList.add("hidden");
+      ph.classList.remove("hidden");
+      btn.disabled = true;
+      btn.textContent = "开始识别";
+    }
+
+    if (strip) {
+      if (imgs.length === 0) {
+        strip.classList.add("hidden");
+        strip.innerHTML = "";
+      } else {
+        strip.classList.remove("hidden");
+        strip.innerHTML =
+          imgs
+            .map(
+              (im, idx) => `
+              <div class="ocr-page-thumb" data-id="${escapeHtml(im.id)}">
+                <img src="${im.dataUrl}" alt="第 ${idx + 1} 页" />
+                <span class="ocr-page-idx">P${idx + 1}</span>
+                <button type="button" class="ocr-page-rm" data-rm="${escapeHtml(im.id)}" title="移除">×</button>
+              </div>`
+            )
+            .join("") +
+          `<button type="button" id="btnOcrClearAll" class="btn btn-xs btn-subtle" style="align-self:center;">清空</button>`;
+        strip.querySelectorAll(".ocr-page-rm").forEach((b) => {
+          b.addEventListener("click", (e) => {
+            e.stopPropagation();
+            proState.ocrImages = proState.ocrImages.filter((x) => x.id !== b.dataset.rm);
+            renderOcrPagesUI();
+          });
+        });
+        strip.querySelectorAll(".ocr-page-thumb img").forEach((imEl, i) => {
+          imEl.addEventListener("click", () => {
+            if (proState.ocrImages[i] && $("ocrPreviewImg")) {
+              $("ocrPreviewImg").src = proState.ocrImages[i].dataUrl;
+            }
+          });
+        });
+        if ($("btnOcrClearAll")) {
+          $("btnOcrClearAll").addEventListener("click", () => {
+            proState.ocrImages = [];
+            renderOcrPagesUI();
+          });
+        }
+      }
+    }
+  }
+
+  function addOcrPageImage(dataUrl, mime = "image/png", { replace = false } = {}) {
+    if (!dataUrl) {
+      if (replace) {
+        proState.ocrImages = [];
+        renderOcrPagesUI();
+      }
+      return;
+    }
+    const item = { id: `ocr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, dataUrl, mime: mime || "image/png" };
+    if (replace) {
+      proState.ocrImages = [item];
+    } else {
+      proState.ocrImages.push(item);
+      if (proState.ocrImages.length > 6) {
+        proState.ocrImages = proState.ocrImages.slice(-6);
+        showToast("单次最多同时识别 6 页图片", 2200);
+      }
+      if (proState.ocrImages.length >= 2 && proState.ocrMode === "auto") {
+        setOcrMode("derivation");
+      }
+    }
+    renderOcrPagesUI();
   }
 
   function setOcrPreviewImage(dataUrl, mime = "image/png") {
-    proState.ocrImageDataUrl = dataUrl || "";
-    proState.ocrMimeType = mime || "image/png";
-    const img = $("ocrPreviewImg");
-    const ph = $("ocrDropPlaceholder");
-    const btn = $("btnRunVisionOcr");
-    if (dataUrl) {
-      img.src = dataUrl;
-      img.classList.remove("hidden");
-      ph.classList.add("hidden");
-      btn.disabled = false;
-    } else {
-      img.src = "";
-      img.classList.add("hidden");
-      ph.classList.remove("hidden");
-      btn.disabled = true;
-    }
+    addOcrPageImage(dataUrl, mime, { replace: true });
   }
 
   function refreshOcrMathPreview() {
@@ -489,11 +574,15 @@
       return;
     }
     try {
-      let inner = code;
-      if (inner.startsWith("$$") && inner.endsWith("$$")) inner = inner.slice(2, -2).trim();
-      else if (inner.startsWith("\\[") && inner.endsWith("\\]")) inner = inner.slice(2, -2).trim();
-      else if (inner.startsWith("$") && inner.endsWith("$")) inner = inner.slice(1, -1).trim();
-      box.innerHTML = window.HachimitexMath.texMathToMathML(inner, true);
+      if (code.includes("\\begin{theorem") || code.includes("\\begin{proof") || code.includes("\\begin{lemma")) {
+        box.innerHTML = window.HachimitexMath.renderLatexProse(code);
+      } else {
+        let inner = code;
+        if (inner.startsWith("$$") && inner.endsWith("$$")) inner = inner.slice(2, -2).trim();
+        else if (inner.startsWith("\\[") && inner.endsWith("\\]")) inner = inner.slice(2, -2).trim();
+        else if (inner.startsWith("$") && inner.endsWith("$")) inner = inner.slice(1, -1).trim();
+        box.innerHTML = window.HachimitexMath.texMathToMathML(inner, true);
+      }
       box.classList.remove("hidden");
     } catch {
       box.classList.add("hidden");
@@ -501,20 +590,29 @@
   }
 
   async function runVisionOcr() {
-    if (proState.ocrRunning || !proState.ocrImageDataUrl) return;
+    const imgs = proState.ocrImages || [];
+    if (proState.ocrRunning || imgs.length === 0) return;
     proState.ocrRunning = true;
     const btn = $("btnRunVisionOcr");
     const note = $("ocrStatusNote");
+    const revCard = $("ocrReviewCard");
+    if (revCard) revCard.classList.add("hidden");
     btn.disabled = true;
-    btn.textContent = "视觉识别中…";
+    btn.textContent = imgs.length > 1 ? `识别 ${imgs.length} 页中…` : "视觉识别中…";
     note.classList.remove("hidden");
-    note.textContent = "正在调用已绑定的多模态大模型识别图片中的公式或表格，请稍候…";
+    note.textContent =
+      imgs.length > 1
+        ? `正在将 ${imgs.length} 页手写推导按顺序发送给视觉大模型合并转写为 LaTeX，请稍候…`
+        : "正在调用已绑定的多模态大模型识别图片中的公式、推导或表格，请稍候…";
 
     try {
+      const verify = proState.ocrMode === "derivation" && Boolean($("chkOcrVerifyDeriv") && $("chkOcrVerifyDeriv").checked);
       const res = await api("POST", "/api/ai/vision-ocr", {
-        image_base64: proState.ocrImageDataUrl,
-        mime_type: proState.ocrMimeType,
+        image_base64: imgs[0].dataUrl,
+        mime_type: imgs[0].mime,
+        extra_images: imgs.slice(1).map((x) => ({ image_base64: x.dataUrl, mime_type: x.mime })),
         mode: proState.ocrMode,
+        verify_derivation: verify,
       });
       if (!res.ok) {
         note.textContent = `⚠️ ${res.error || "识别未成功"}`;
@@ -529,17 +627,23 @@
       }
       note.classList.add("hidden");
       $("ocrResultCode").value = res.latex || "";
-      $("ocrElapsedBadge").textContent = `${res.mode || "AI"} · ${res.elapsed_ms || 0}ms`;
+      const pgInfo = (res.page_count || 1) > 1 ? ` · ${res.page_count} 页` : "";
+      $("ocrElapsedBadge").textContent = `${res.mode || "AI"}${pgInfo} · ${res.elapsed_ms || 0}ms`;
       $("ocrResultWrap").classList.remove("hidden");
       $("btnInsertOcrLatex").classList.remove("hidden");
       $("btnCopyOcrLatex").classList.remove("hidden");
+      if (revCard && res.review_notes) {
+        revCard.innerHTML = `<div class="ocr-review-title">推导核查与符号检查报告</div><div class="ocr-review-body">${
+          window.HachimitexMath ? window.HachimitexMath.renderLatexProse(res.review_notes) : escapeHtml(res.review_notes).replace(/\n/g, "<br>")
+        }</div>`;
+        revCard.classList.remove("hidden");
+      }
       refreshOcrMathPreview();
     } catch (err) {
       note.textContent = `❌ 识别失败：${err.message}`;
     } finally {
       proState.ocrRunning = false;
-      btn.disabled = !proState.ocrImageDataUrl;
-      btn.textContent = "开始识别";
+      renderOcrPagesUI();
     }
   }
 
@@ -547,6 +651,7 @@
     setOcrMode(mode);
     $("ocrStatusNote").classList.add("hidden");
     $("ocrResultWrap").classList.add("hidden");
+    if ($("ocrReviewCard")) $("ocrReviewCard").classList.add("hidden");
     $("btnInsertOcrLatex").classList.add("hidden");
     $("btnCopyOcrLatex").classList.add("hidden");
     setOcrPreviewImage(dataUrl, mime);
@@ -562,24 +667,26 @@
       b.addEventListener("click", () => setOcrMode(b.dataset.ocrmode));
     });
 
-    const loadOcrFile = async (file) => {
-      if (!file) return;
-      const dataUrl = await readBlobAsDataURL(file);
-      setOcrPreviewImage(dataUrl, file.type || "image/png");
+    const loadOcrFiles = async (fileList) => {
+      const files = Array.from(fileList || []).filter((f) => f && f.type && f.type.startsWith("image/"));
+      for (const f of files) {
+        const dataUrl = await readBlobAsDataURL(f);
+        addOcrPageImage(dataUrl, f.type || "image/png", { replace: false });
+      }
     };
 
     if ($("ocrFileInput")) {
       $("ocrFileInput").addEventListener("change", () => {
-        const f = $("ocrFileInput").files && $("ocrFileInput").files[0];
+        const files = $("ocrFileInput").files;
+        if (files && files.length) loadOcrFiles(files);
         $("ocrFileInput").value = "";
-        if (f) loadOcrFile(f);
       });
     }
 
     const dz = $("ocrDropZone");
     if (dz) {
       dz.addEventListener("click", () => {
-        if (!proState.ocrImageDataUrl && $("ocrFileInput")) $("ocrFileInput").click();
+        if ((!proState.ocrImages || proState.ocrImages.length === 0) && $("ocrFileInput")) $("ocrFileInput").click();
       });
       dz.addEventListener("dragover", (e) => {
         e.preventDefault();
@@ -589,8 +696,7 @@
       dz.addEventListener("drop", (e) => {
         e.preventDefault();
         dz.classList.remove("drag-over");
-        const f = Array.from((e.dataTransfer && e.dataTransfer.files) || []).find((x) => x.type.startsWith("image/"));
-        if (f) loadOcrFile(f);
+        loadOcrFiles(e.dataTransfer && e.dataTransfer.files);
       });
     }
 
@@ -598,15 +704,16 @@
       const modal = $("modalVisionOcr");
       if (!modal || modal.classList.contains("hidden")) return;
       const items = (e.clipboardData && e.clipboardData.items) || [];
+      const blobs = [];
       for (const item of items) {
         if (item.type && item.type.startsWith("image/")) {
           const blob = item.getAsFile();
-          if (blob) {
-            e.preventDefault();
-            loadOcrFile(blob);
-            return;
-          }
+          if (blob) blobs.push(blob);
         }
+      }
+      if (blobs.length) {
+        e.preventDefault();
+        loadOcrFiles(blobs);
       }
     });
 

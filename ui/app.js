@@ -54,6 +54,12 @@ const state = {
   bibSearchResults: [],
   bibSearching: false,
   outline: [],
+  outlineMode: "sections",
+  mathIndex: null,
+  foldedProofs: new Map(),
+  foldSeq: 0,
+  lastBracketMatch: null,
+  hasPandoc: false,
   collapsedOutlineIds: new Set(),
   lastParaTranslation: null,
   paraTransHistory: [],
@@ -77,7 +83,7 @@ const state = {
   acState: { open: false, items: [], activeIdx: 0, replaceStart: 0, replaceEnd: 0, kind: "" },
   editorPrefs: { fontSize: 13, tabSize: 2, syntaxHighlight: true, autocomplete: true },
   activeHelpTab: "guide",
-  appVersion: "0.4.1",
+  appVersion: "0.5.0",
   updateInfo: null,
   checkingUpdate: false,
   applyingUpdate: false,
@@ -139,12 +145,13 @@ async function init() {
     applyLayoutMode("split-lr", { silent: true });
   }
   const status = await api("GET", "/api/status");
-  state.appVersion = status.version || "0.4.1";
+  state.appVersion = status.version || "0.5.0";
   if ($("settingsVersionText")) $("settingsVersionText").textContent = `v${state.appVersion}`;
   if ($("updateCurrentVer")) $("updateCurrentVer").textContent = `v${state.appVersion}`;
   state.settings = status.settings;
   state.engines = status.engines || {};
   state.hasPdfRender = Boolean(status.pdfrender);
+  state.hasPandoc = Boolean(status.pandoc);
   state.templates = status.templates || [];
   renderEnvBadges(state.engines, state.hasPdfRender);
   applySettingsToUI(state.settings);
@@ -864,22 +871,112 @@ async function loadFile(relPath) {
     "GET",
     `/api/projects/${encodeURIComponent(state.currentProject.id)}/file?path=${encodeURIComponent(relPath)}`
   );
+  state.foldedProofs.clear();
   state.currentFile = relPath;
   $("currentFileLabel").textContent = relPath;
   $("codeEditor").value = data.content;
   state.dirty = false;
   $("saveStatus").textContent = "已保存";
+  updateFoldBadgeUI();
   initEditorHistoryForCurrentFile(data.content);
   updateLineNumbers();
   renderFileList();
   if (relPath.endsWith(".tex")) {
     await runAnalyze();
+    if (window.HachimitexMathStudio && typeof window.HachimitexMathStudio.refreshMathIndex === "function") {
+      window.HachimitexMathStudio.refreshMathIndex();
+    }
   }
+}
+
+/* ---------- Safe Reversible Proof Folding (Disk & SyncTeX Always Expand Cleanly) ---------- */
+const FOLD_MARKER_RE = /%%% ▸ \[已折叠 ([^\]]+?) · (\d+) 行 · 双击展开\] #(F\d+) %%%/g;
+
+function expandFoldsInText(raw) {
+  if (!raw || !state.foldedProofs || state.foldedProofs.size === 0) return raw;
+  return raw.replace(FOLD_MARKER_RE, (full, _hdr, _cnt, fid) => {
+    const entry = state.foldedProofs.get(fid);
+    return entry ? entry.origText : full;
+  });
+}
+
+function updateFoldBadgeUI() {
+  const btn = document.querySelector('#editorFormatBar [data-fmt="fold_proofs"]');
+  const cnt = state.foldedProofs ? state.foldedProofs.size : 0;
+  if (btn) {
+    btn.classList.toggle("active", cnt > 0);
+    btn.dataset.tip = cnt > 0 ? `展开已折叠证明 (${cnt})` : "折叠所有证明块";
+  }
+}
+
+function toggleFoldProofs() {
+  const editor = $("codeEditor");
+  if (!editor || !state.currentFile.endsWith(".tex")) {
+    return showToast("仅支持在 .tex 文件中折叠证明块");
+  }
+  if (state.foldedProofs.size > 0) {
+    recordEditorHistory({ force: true, kind: "pre_unfold" });
+    editor.value = expandFoldsInText(editor.value);
+    state.foldedProofs.clear();
+    updateFoldBadgeUI();
+    updateLineNumbers();
+    updateCursorPos();
+    showToast("已展开全部证明块", 1800);
+    return;
+  }
+
+  const src = editor.value;
+  const re = /\\begin\{proof\}(?:\[([^\]]*)\])?[\s\S]*?\\end\{proof\}/g;
+  let folded = 0;
+  const nextVal = src.replace(re, (match, optTitle) => {
+    const lineCount = match.split("\n").length;
+    if (lineCount < 3) return match;
+    state.foldSeq += 1;
+    const fid = `F${state.foldSeq}`;
+    const hdr = (optTitle || "proof").trim();
+    state.foldedProofs.set(fid, { origText: match, header: hdr, lineCount });
+    folded += 1;
+    return `%%% ▸ [已折叠 ${hdr} · ${lineCount} 行 · 双击展开] #${fid} %%%`;
+  });
+
+  if (folded === 0) {
+    return showToast("当前文件中没有可折叠的 \\begin{proof}...\\end{proof} 块", 2200);
+  }
+  recordEditorHistory({ force: true, kind: "pre_fold" });
+  editor.value = nextVal;
+  updateFoldBadgeUI();
+  updateLineNumbers();
+  updateCursorPos();
+  showToast(`已折叠 ${folded} 段证明（双击任意折叠行可单独展开，保存与编译自动完整还原）`, 3200);
+}
+
+function tryExpandFoldAtCaret() {
+  const editor = $("codeEditor");
+  if (!editor || state.foldedProofs.size === 0) return false;
+  const pos = editor.selectionStart;
+  const lineStart = editor.value.lastIndexOf("\n", pos - 1) + 1;
+  const nl = editor.value.indexOf("\n", pos);
+  const lineEnd = nl === -1 ? editor.value.length : nl;
+  const lineText = editor.value.slice(lineStart, lineEnd);
+  const m = lineText.match(/%%% ▸ \[已折叠 [^\]]+? · \d+ 行 · 双击展开\] #(F\d+) %%%/);
+  if (!m) return false;
+  const fid = m[1];
+  const entry = state.foldedProofs.get(fid);
+  if (!entry) return false;
+  recordEditorHistory({ force: true, kind: "unfold_one" });
+  editor.value = editor.value.slice(0, lineStart) + entry.origText + editor.value.slice(lineEnd);
+  state.foldedProofs.delete(fid);
+  editor.setSelectionRange(lineStart, lineStart);
+  updateFoldBadgeUI();
+  updateLineNumbers();
+  updateCursorPos();
+  showToast(`已展开 ${entry.header}（${entry.lineCount} 行）`, 1800);
+  return true;
 }
 
 async function saveCurrentFile(silent = false) {
   if (!state.currentProject) return;
-  const content = $("codeEditor").value;
+  const content = expandFoldsInText($("codeEditor").value);
   await api("PUT", `/api/projects/${encodeURIComponent(state.currentProject.id)}/file`, {
     path: state.currentFile,
     content,
@@ -887,7 +984,7 @@ async function saveCurrentFile(silent = false) {
   state.dirty = false;
   $("saveStatus").textContent = "已保存";
   const hist = getCurrentHistoryEntry();
-  if (hist) hist.savedValue = content;
+  if (hist) hist.savedValue = $("codeEditor").value;
   if (!silent) showToast(`已保存 ${state.currentFile}`);
 }
 
@@ -1109,7 +1206,12 @@ function highlightLatexSegment(seg, isBib) {
   while ((m = texRe.exec(seg)) !== null) {
     if (m.index > last) out += escapeHtml(seg.slice(last, m.index));
     if (m[2] !== undefined) {
-      out += `${escapeHtml(m[1])}<span class="hl-comment">${escapeHtml(m[2])}</span>`;
+      const cmt = m[2];
+      if (cmt.startsWith("%%% ▸ [已折叠 ")) {
+        out += `${escapeHtml(m[1])}<span class="hl-fold-marker">${escapeHtml(cmt)}</span>`;
+      } else {
+        out += `${escapeHtml(m[1])}<span class="hl-comment">${escapeHtml(cmt)}</span>`;
+      }
     } else if (m[3] !== undefined) {
       out += `<span class="hl-math">${escapeHtml(m[3])}</span>`;
     } else if (m[4] !== undefined) {
@@ -1129,6 +1231,86 @@ function highlightLatexSegment(seg, isBib) {
   return out;
 }
 
+function isEscapedChar(text, idx) {
+  let bs = 0;
+  let k = idx - 1;
+  while (k >= 0 && text[k] === "\\") {
+    bs += 1;
+    k -= 1;
+  }
+  return bs % 2 === 1;
+}
+
+function findMatchingBracketPair(text, caret) {
+  if (!text || caret < 0) return null;
+  const opens = { "{": "}", "[": "]", "(": ")" };
+  const closes = { "}": "{", "]": "[", ")": "(" };
+  const candidates = [caret, caret - 1];
+
+  for (const idx of candidates) {
+    if (idx < 0 || idx >= text.length) continue;
+    const ch = text[idx];
+    if (isEscapedChar(text, idx)) continue;
+
+    if (opens[ch]) {
+      const target = opens[ch];
+      let depth = 0;
+      const limit = Math.min(text.length, idx + 8000);
+      for (let i = idx; i < limit; i++) {
+        if (isEscapedChar(text, i)) continue;
+        if (text[i] === ch) depth++;
+        else if (text[i] === target) {
+          depth--;
+          if (depth === 0) return { a: idx, b: i, ok: true };
+        }
+      }
+      return { a: idx, b: -1, ok: false };
+    }
+    if (closes[ch]) {
+      const target = closes[ch];
+      let depth = 0;
+      const limit = Math.max(0, idx - 8000);
+      for (let i = idx; i >= limit; i--) {
+        if (isEscapedChar(text, i)) continue;
+        if (text[i] === ch) depth++;
+        else if (text[i] === target) {
+          depth--;
+          if (depth === 0) return { a: i, b: idx, ok: true };
+        }
+      }
+      return { a: idx, b: -1, ok: false };
+    }
+    if (ch === "$") {
+      // Match single $ pair on nearby lines (skip $$ display handled naturally)
+      if (text[idx + 1] === "$" || text[idx - 1] === "$") continue;
+      // Count unescaped single $ on current paragraph before idx to tell open vs close
+      const paraStart = Math.max(0, text.lastIndexOf("\n\n", idx));
+      let countBefore = 0;
+      for (let i = paraStart; i < idx; i++) {
+        if (text[i] === "$" && !isEscapedChar(text, i) && text[i + 1] !== "$" && text[i - 1] !== "$") countBefore++;
+      }
+      if (countBefore % 2 === 0) {
+        const limit = Math.min(text.length, idx + 2500);
+        for (let i = idx + 1; i < limit; i++) {
+          if (text[i] === "\n" && text[i + 1] === "\n") break;
+          if (text[i] === "$" && !isEscapedChar(text, i) && text[i + 1] !== "$" && text[i - 1] !== "$") {
+            return { a: idx, b: i, ok: true };
+          }
+        }
+        return { a: idx, b: -1, ok: false };
+      } else {
+        for (let i = idx - 1; i >= paraStart; i--) {
+          if (text[i] === "$" && !isEscapedChar(text, i) && text[i + 1] !== "$" && text[i - 1] !== "$") {
+            return { a: i, b: idx, ok: true };
+          }
+        }
+        return { a: idx, b: -1, ok: false };
+      }
+    }
+  }
+  return null;
+}
+
 function renderEditorHighlight() {
   const pre = $("editorHighlight");
   const editor = $("codeEditor");
@@ -1141,18 +1323,36 @@ function renderEditorHighlight() {
 
   const renderSlice = (s) => (useSyntax ? highlightLatexSegment(s, isBib) : escapeHtml(s));
 
-  let html = "";
-  if (!matches) {
-    html = renderSlice(text);
-  } else {
-    let cursor = 0;
+  // Collect overlay spans (find matches + live matching bracket highlights)
+  const overlays = [];
+  if (matches) {
     for (let i = 0; i < matches.length; i++) {
       const mt = matches[i];
-      if (mt.start < cursor) continue;
-      if (mt.start > cursor) html += renderSlice(text.slice(cursor, mt.start));
-      const cls = i === state.findState.activeIdx ? "hl-search active" : "hl-search";
-      html += `<mark class="${cls}">${escapeHtml(text.slice(mt.start, mt.end))}</mark>`;
-      cursor = mt.end;
+      overlays.push({ start: mt.start, end: mt.end, cls: i === state.findState.activeIdx ? "hl-search active" : "hl-search", tag: "mark" });
+    }
+  } else if (isTex && editor.selectionStart === editor.selectionEnd) {
+    const bp = findMatchingBracketPair(text, editor.selectionStart);
+    state.lastBracketMatch = bp;
+    if (bp) {
+      const bCls = bp.ok ? "hl-bracket-match" : "hl-bracket-mismatch";
+      overlays.push({ start: bp.a, end: bp.a + 1, cls: bCls, tag: "span" });
+      if (bp.b >= 0 && bp.b !== bp.a) {
+        overlays.push({ start: bp.b, end: bp.b + 1, cls: bCls, tag: "span" });
+      }
+    }
+  }
+
+  let html = "";
+  if (overlays.length === 0) {
+    html = renderSlice(text);
+  } else {
+    overlays.sort((a, b) => a.start - b.start);
+    let cursor = 0;
+    for (const ov of overlays) {
+      if (ov.start < cursor) continue;
+      if (ov.start > cursor) html += renderSlice(text.slice(cursor, ov.start));
+      html += `<${ov.tag} class="${ov.cls}">${escapeHtml(text.slice(ov.start, ov.end))}</${ov.tag}>`;
+      cursor = ov.end;
     }
     if (cursor < text.length) html += renderSlice(text.slice(cursor));
   }
@@ -1519,21 +1719,47 @@ function updateAutocomplete() {
       }));
   }
 
-  // 2. \ref{...} / \eqref{...} -> document \label{} keys
+  // 2. \ref{...} / \eqref{...} -> cross-file project \label{} keys with theorem/equation previews
   if (!kind) {
     const mRef = before.match(/\\(?:ref|eqref|cref|Cref|autoref|pageref)\{([^{}\s]*)$/);
     if (mRef) {
       const prefix = (mRef[1] || "").toLowerCase();
       replaceStart = pos - mRef[1].length;
       kind = "ref";
-      items = collectDocumentLabels(editor.value)
-        .filter((l) => !prefix || l.key.toLowerCase().includes(prefix))
-        .slice(0, 12)
+      const kindMap = {
+        equation: "EQ", theorem: "THM", thm: "THM", lemma: "LEM", lem: "LEM",
+        proposition: "PROP", prop: "PROP", corollary: "COR", definition: "DEF",
+        assumption: "ASS", remark: "REM", figure: "FIG", table: "TAB", section: "SEC",
+      };
+      const merged = [];
+      const seenK = new Set();
+      // Prefer rich cross-file mathIndex labels first
+      const idxLabels = (state.mathIndex && state.mathIndex.labels) || [];
+      for (const l of idxLabels) {
+        if (!l || !l.key || seenK.has(l.key)) continue;
+        seenK.add(l.key);
+        const loc = l.file && l.file !== state.currentFile ? `${l.file}:L${l.line}` : `L${l.line}`;
+        merged.push({
+          key: l.key,
+          kindTag: kindMap[l.kind] || "REF",
+          detail: `${l.title ? l.title + " · " : ""}${loc}`,
+        });
+      }
+      // Merge any freshly typed labels in active buffer not yet indexed
+      for (const l of collectDocumentLabels(expandFoldsInText(editor.value))) {
+        if (!seenK.has(l.key)) {
+          seenK.add(l.key);
+          merged.push({ key: l.key, kindTag: "REF", detail: `L${l.line}` });
+        }
+      }
+      items = merged
+        .filter((l) => !prefix || `${l.key} ${l.detail}`.toLowerCase().includes(prefix))
+        .slice(0, 14)
         .map((l) => ({
-          kind: "REF",
+          kind: l.kindTag,
           label: l.key,
           insert: l.key,
-          detail: `L${l.line}`,
+          detail: l.detail,
         }));
     }
   }
@@ -1753,8 +1979,19 @@ function updateCursorPos() {
   const { line, col } = getCursorLineCol();
   $("cursorPos").textContent = `行 ${line}, 列 ${col}`;
   highlightActiveOutlineItem();
+  // Refresh live bracket match highlight when moving adjacent to delimiters
+  const editor = $("codeEditor");
+  if (editor && state.currentFile.endsWith(".tex") && !state.findState.open) {
+    const nextBp = editor.selectionStart === editor.selectionEnd ? findMatchingBracketPair(editor.value, editor.selectionStart) : null;
+    const prev = state.lastBracketMatch;
+    const changed = Boolean(nextBp) !== Boolean(prev) || (nextBp && prev && (nextBp.a !== prev.a || nextBp.b !== prev.b || nextBp.ok !== prev.ok));
+    if (changed) renderEditorHighlight();
+  }
   if (window.HachimitexPro && typeof window.HachimitexPro.onCursorMoved === "function") {
     window.HachimitexPro.onCursorMoved();
+  }
+  if (window.HachimitexMathStudio && typeof window.HachimitexMathStudio.onCursorMoved === "function") {
+    window.HachimitexMathStudio.onCursorMoved();
   }
 }
 
@@ -1836,7 +2073,7 @@ async function runAnalyze() {
   }
   try {
     const res = await api("POST", "/api/analyze", {
-      source: $("codeEditor").value,
+      source: expandFoldsInText($("codeEditor").value),
       project_id: state.currentProject ? state.currentProject.id : null,
     });
     state.analysis = res;
@@ -1844,6 +2081,9 @@ async function runAnalyze() {
     renderOutlineTree(state.outline);
     renderPackagesPanel(res.packages);
     renderDiagnosticsPanel(res.diagnostics, res.summary);
+    if (window.HachimitexMathStudio && typeof window.HachimitexMathStudio.scheduleMathIndexRefresh === "function") {
+      window.HachimitexMathStudio.scheduleMathIndexRefresh();
+    }
   } catch (err) {
     console.error("analyze error:", err);
   }
@@ -1888,6 +2128,41 @@ function renderOutlineTree(items) {
   const treeEl = $("outlineTree");
   const badge = $("outlineBadge");
   if (!treeEl) return;
+
+  // Dual Outline Mode: "theorems" displays Theorem / Lemma / Proposition / Definition / Assumption index
+  if (state.outlineMode === "theorems") {
+    const thms = (state.mathIndex && state.mathIndex.theorems) || [];
+    badge.textContent = String(thms.length);
+    if (thms.length === 0) {
+      treeEl.innerHTML = `<div class="muted-hint">${state.currentFile.endsWith(".tex") ? "暂未检测到 theorem / lemma / proposition / definition 环境" : "打开 .tex 文件以查看定理索引"}</div>`;
+      return;
+    }
+    treeEl.innerHTML = thms
+      .map((t, idx) => {
+        const otherFile = t.file && t.file !== state.currentFile;
+        const loc = otherFile ? `${t.file}:${t.line}` : `L${t.line}`;
+        return `
+        <div class="outline-item outline-thm-item kind-thm-${escapeHtml(t.kind)}" data-thmidx="${idx}" data-file="${escapeHtml(t.file || state.currentFile)}" data-line="${t.line}" title="${escapeHtml(t.preview || t.title)}">
+          <span class="thm-kind-chip thm-${escapeHtml(t.kind)}">${escapeHtml(t.kind_zh || t.kind)}</span>
+          <span class="outline-label">${escapeHtml(t.title)}</span>
+          <span class="outline-line">${escapeHtml(loc)}</span>
+        </div>`;
+      })
+      .join("");
+    treeEl.querySelectorAll(".outline-thm-item").forEach((row) => {
+      row.addEventListener("click", async () => {
+        const f = row.dataset.file;
+        const ln = Number(row.dataset.line || 1);
+        if (f && f !== state.currentFile) {
+          if (state.dirty) await saveCurrentFile(true);
+          await loadFile(f);
+        }
+        jumpToLine(ln, { flash: true });
+      });
+    });
+    return;
+  }
+
   badge.textContent = String(items.length);
 
   if (!items || items.length === 0) {
@@ -2169,7 +2444,7 @@ async function runCompile({ silentAuto = false } = {}) {
     if (state.dirty) {
       await saveCurrentFile(true);
     }
-    let mainSource = $("codeEditor").value;
+    let mainSource = expandFoldsInText($("codeEditor").value);
     if (!isMain) {
       const mf = await api(
         "GET",
@@ -2177,6 +2452,21 @@ async function runCompile({ silentAuto = false } = {}) {
       );
       mainSource = mf.content;
     }
+
+    // Poll live compile / Tectonic package download progress while compiling
+    const compileT0 = Date.now();
+    clearInterval(state.compileProgressTimer);
+    state.compileProgressTimer = setInterval(async () => {
+      if (!state.compiling || !state.currentProject) return;
+      try {
+        const st = await api("GET", `/api/compile-status?project_id=${encodeURIComponent(state.currentProject.id)}`);
+        if (!state.compiling || !st || !st.active) return;
+        const sec = ((Date.now() - compileT0) / 1000).toFixed(1);
+        const msg = st.detail || "正在编译 LaTeX…";
+        $("buildRibbon").className = "build-ribbon";
+        $("buildRibbon").innerHTML = `<span class="ribbon-main">${escapeHtml(msg)} · ${sec}s</span>`;
+      } catch {}
+    }, 550);
 
     const res = await api("POST", "/api/compile", {
       project_id: state.currentProject.id,
@@ -2187,13 +2477,14 @@ async function runCompile({ silentAuto = false } = {}) {
       bilingual: false,
       save: isMain,
     });
+    clearInterval(state.compileProgressTimer);
     state.lastBuild = res;
     state.buildStamp = Date.now();
     if (isMain) {
       state.dirty = false;
       $("saveStatus").textContent = "已保存";
       const hist = getCurrentHistoryEntry();
-      if (hist) hist.savedValue = mainSource;
+      if (hist) hist.savedValue = $("codeEditor").value;
     }
     renderBuildResults(res);
 
@@ -2202,10 +2493,12 @@ async function runCompile({ silentAuto = false } = {}) {
       autoPushAfterCompile(state.currentProject.id);
     }
   } catch (err) {
+    clearInterval(state.compileProgressTimer);
     $("buildRibbon").className = "build-ribbon err";
     $("buildRibbon").innerHTML = `<span>❌ 编译请求失败：${escapeHtml(err.message)}</span>`;
     showToast(`编译失败：${err.message}`, 4000);
   } finally {
+    clearInterval(state.compileProgressTimer);
     state.compiling = false;
     btn.disabled = false;
     if ($("compileIconPlay")) $("compileIconPlay").classList.remove("hidden");
@@ -2485,6 +2778,9 @@ function renderPdfPane(build, opts = {}) {
         container.scrollTop = Math.min(maxScroll, Math.max(0, nextTop));
       }
     });
+  }
+  if (window.HachimitexMathStudio && typeof window.HachimitexMathStudio.onPdfRendered === "function") {
+    window.HachimitexMathStudio.onPdfRendered(effectiveBuild);
   }
 }
 
@@ -4180,6 +4476,9 @@ function bindEvents() {
   window.addEventListener("blur", () => {
     document.body.classList.remove("meta-held", "alt-held");
   });
+  editor.addEventListener("dblclick", () => {
+    tryExpandFoldAtCaret();
+  });
   editor.addEventListener("keydown", (e) => {
     if (state.acState.open) {
       if (e.key === "ArrowDown") {
@@ -4218,6 +4517,124 @@ function bindEvents() {
       recordEditorHistory({ force: true, kind: "tab" });
       updateLineNumbers();
       scheduleAnalyze();
+      return;
+    }
+
+    // Smart LaTeX Auto-Close (Enter after \begin{env}, \left( -> \right), {}, (), [], $$)
+    if (!state.currentFile.endsWith(".tex") || e.metaKey || e.ctrlKey || e.altKey) return;
+    const s = editor.selectionStart;
+    const end = editor.selectionEnd;
+    const val = editor.value;
+
+    // 1. Auto-close \begin{env} on Enter when matching \end{env} is missing
+    if (e.key === "Enter" && s === end) {
+      const lineStart = val.lastIndexOf("\n", s - 1) + 1;
+      const beforeCaret = val.slice(lineStart, s);
+      const mEnv = beforeCaret.match(/^([ \t]*)\\begin\{([a-zA-Z0-9*]+)\}(?:\[[^\]]*\])?\s*$/);
+      if (mEnv && mEnv[2] !== "document") {
+        const indent = mEnv[1] || "";
+        const envName = mEnv[2];
+        const afterLook = val.slice(s, s + 600);
+        const alreadyClosed = new RegExp(`^\\s*\\\\end\\{${envName.replace(/\*/g, "\\*")}\\}`).test(afterLook) ||
+          (afterLook.includes(`\\end{${envName}}`) && (!afterLook.includes(`\\begin{${envName}}`) || afterLook.indexOf(`\\end{${envName}}`) < afterLook.indexOf(`\\begin{${envName}}`)));
+        if (!alreadyClosed) {
+          e.preventDefault();
+          const pad = " ".repeat(state.editorPrefs.tabSize || 2);
+          const insertion = `\n${indent}${pad}\n${indent}\\end{${envName}}`;
+          recordEditorHistory({ force: true, kind: "auto_env" });
+          editor.value = val.slice(0, s) + insertion + val.slice(end);
+          const caretPos = s + 1 + indent.length + pad.length;
+          editor.setSelectionRange(caretPos, caretPos);
+          state.dirty = true;
+          $("saveStatus").textContent = "未保存";
+          recordEditorHistory({ force: true, kind: "auto_env_done" });
+          updateLineNumbers();
+          updateCursorPos();
+          scheduleAnalyze();
+          return;
+        }
+      }
+    }
+
+    // 2. Auto-close \left( / \left[ / \left\{ / \left| -> \right...
+    if (s === end && (e.key === "(" || e.key === "[" || e.key === "{" || e.key === "|")) {
+      const before6 = val.slice(Math.max(0, s - 6), s);
+      if (before6.endsWith("\\left")) {
+        const mapRight = { "(": "\\right)", "[": "\\right]", "|": "\\right|" };
+        if (mapRight[e.key]) {
+          e.preventDefault();
+          const ins = `${e.key}  ${mapRight[e.key]}`;
+          recordEditorHistory({ force: true, kind: "auto_pair" });
+          editor.value = val.slice(0, s) + ins + val.slice(end);
+          editor.setSelectionRange(s + 2, s + 2);
+          state.dirty = true;
+          $("saveStatus").textContent = "未保存";
+          updateLineNumbers();
+          updateCursorPos();
+          return;
+        }
+      } else if (e.key === "{" && val.slice(Math.max(0, s - 7), s) === "\\left\\") {
+        e.preventDefault();
+        const ins = `{  \\right\\}`;
+        recordEditorHistory({ force: true, kind: "auto_pair" });
+        editor.value = val.slice(0, s) + ins + val.slice(end);
+        editor.setSelectionRange(s + 2, s + 2);
+        state.dirty = true;
+        $("saveStatus").textContent = "未保存";
+        updateLineNumbers();
+        updateCursorPos();
+        return;
+      }
+    }
+
+    // 3. Smart pair auto-close & skip-over for {}, (), [], $
+    const pairMap = { "{": "}", "(": ")", "[": "]", "$": "$" };
+    const closeSet = new Set(["}", ")", "]", "$"]);
+    if (s === end && closeSet.has(e.key) && val[s] === e.key && !isEscapedChar(val, s)) {
+      if (e.key !== "$" || val[s - 1] !== "$") {
+        e.preventDefault();
+        editor.setSelectionRange(s + 1, s + 1);
+        updateCursorPos();
+        return;
+      }
+    }
+    if (pairMap[e.key] && !isEscapedChar(val, s)) {
+      const nextCh = val[end] || "";
+      const canAutoClose = s !== end || nextCh === "" || /[\s}\]).,;:!?$]/.test(nextCh);
+      if (canAutoClose && !(e.key === "$" && val[s - 1] === "$")) {
+        e.preventDefault();
+        const selected = val.slice(s, end);
+        const closeCh = pairMap[e.key];
+        recordEditorHistory({ force: true, kind: "auto_pair" });
+        editor.value = val.slice(0, s) + e.key + selected + closeCh + val.slice(end);
+        if (selected) {
+          editor.setSelectionRange(s + 1, s + 1 + selected.length);
+        } else {
+          editor.setSelectionRange(s + 1, s + 1);
+        }
+        state.dirty = true;
+        $("saveStatus").textContent = "未保存";
+        updateLineNumbers();
+        updateCursorPos();
+        return;
+      }
+    }
+
+    // 4. Backspace inside empty auto-closed pair removes both chars cleanly
+    if (e.key === "Backspace" && s === end && s > 0) {
+      const prevCh = val[s - 1];
+      const nextCh = val[s];
+      if (pairMap[prevCh] && pairMap[prevCh] === nextCh && !isEscapedChar(val, s - 1)) {
+        e.preventDefault();
+        recordEditorHistory({ force: true, kind: "auto_pair_del" });
+        editor.value = val.slice(0, s - 1) + val.slice(s + 1);
+        editor.setSelectionRange(s - 1, s - 1);
+        state.dirty = true;
+        $("saveStatus").textContent = "未保存";
+        updateLineNumbers();
+        updateCursorPos();
+        return;
+      }
     }
   });
 
@@ -5886,7 +6303,7 @@ function renderUpdateModal(errorMsg = "") {
   const btnRelaunch = $("btnRelaunchAfterUpdate");
   if (!curEl || !latEl || !badgeEl || !msgEl) return;
 
-  curEl.textContent = `v${state.appVersion || "0.4.1"}`;
+  curEl.textContent = `v${state.appVersion || "0.5.0"}`;
   if (btnCheck) btnCheck.disabled = state.checkingUpdate || state.applyingUpdate;
 
   if (state.checkingUpdate) {
@@ -6063,6 +6480,10 @@ window.HachimitexApp = {
   createBlankProject,
   updateEmptyWorkspaceState,
   renderFileList,
+  renderOutlineTree,
+  expandFoldsInText,
+  toggleFoldProofs,
+  syncPdfToTex,
   jumpToLine,
   applyTextPatch,
   recordEditorHistory,

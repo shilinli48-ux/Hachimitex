@@ -15,10 +15,11 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .packages import analyze_packages, inject_missing_packages
 from .parser import parse_latex
@@ -564,11 +565,32 @@ def compile_tex(
     variant: str = "source",
     pdfrender_bin: Optional[Path] = None,
     upstream_line_map: Optional[Tuple[List[int], List[int]]] = None,
+    progress_cb: Optional[Callable[[Dict[str, object]], None]] = None,
 ) -> Dict[str, object]:
     """Compile a LaTeX document with automatic package injection, multi-pass bib/ref convergence,
-    friendly log parsing, and native PDFKit page rendering.
+    friendly log parsing, live Tectonic package-download progress, and native PDFKit page rendering.
     """
     t0 = time.time()
+    downloaded_pkgs: List[str] = []
+
+    def emit_progress(stage: str, detail: str, engine_name: str = "") -> None:
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(
+                {
+                    "active": True,
+                    "stage": stage,
+                    "detail": detail,
+                    "engine": engine_name,
+                    "packages": downloaded_pkgs[-12:],
+                    "package_count": len(downloaded_pkgs),
+                    "elapsed_ms": int((time.time() - t0) * 1000),
+                }
+            )
+        except Exception:
+            pass
+
     engines = detect_engines()
     ast = parse_latex(source)
     pkg_info = analyze_packages(ast)
@@ -613,6 +635,7 @@ def compile_tex(
     bib_ran = False
     stdout_all: List[str] = []
     tectonic_stderr = ""
+    dl_re = re.compile(r"(?:downloading|fetching)\s+([A-Za-z0-9_.\-]+)", re.IGNORECASE)
 
     def run_pass() -> subprocess.CompletedProcess:
         nonlocal passes, tectonic_stderr
@@ -620,15 +643,79 @@ def compile_tex(
         if chosen == "tectonic":
             cmd = [engine_bin, "--synctex", "--keep-logs", "--keep-intermediates", main_path.name]
             pass_timeout = 240
-        else:
-            cmd = [
-                engine_bin,
-                "-synctex=1",
-                "-interaction=nonstopmode",
-                "-file-line-error",
-                main_path.name,
-            ]
-            pass_timeout = 60
+            emit_progress("compiling", "正在启动 Tectonic 编译引擎…", chosen)
+            timed_out = False
+            lines_buf: List[str] = []
+            proc_p = subprocess.Popen(
+                cmd,
+                cwd=str(build_dir),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                encoding="utf-8",
+                errors="replace",
+                **_no_window_kwargs(),
+            )
+
+            def _kill_on_timeout() -> None:
+                nonlocal timed_out
+                timed_out = True
+                try:
+                    proc_p.kill()
+                except OSError:
+                    pass
+
+            timer = threading.Timer(pass_timeout, _kill_on_timeout)
+            timer.daemon = True
+            timer.start()
+            try:
+                assert proc_p.stdout is not None
+                for raw_ln in proc_p.stdout:
+                    ln = raw_ln.rstrip("\r\n")
+                    lines_buf.append(ln)
+                    low = ln.lower()
+                    m_dl = dl_re.search(ln)
+                    if m_dl:
+                        pkg_name = m_dl.group(1)
+                        if pkg_name not in downloaded_pkgs:
+                            downloaded_pkgs.append(pkg_name)
+                        emit_progress(
+                            "downloading",
+                            f"Tectonic 首次按需下载宏包 {pkg_name}（已缓存 {len(downloaded_pkgs)} 项）…",
+                            chosen,
+                        )
+                    elif "running tex" in low:
+                        emit_progress("compiling", "Tectonic 正在编译 TeX 源码…", chosen)
+                    elif "running bibtex" in low or "running biber" in low:
+                        emit_progress("bibtex", "Tectonic 正在处理参考文献…", chosen)
+                    elif "rerunning tex" in low:
+                        emit_progress("compiling", "Tectonic 正在二次收敛交叉引用…", chosen)
+                    elif "writing " in low and ".pdf" in low:
+                        emit_progress("writing", "正在写入 PDF 与 SyncTeX 索引…", chosen)
+                rc = proc_p.wait()
+            finally:
+                timer.cancel()
+
+            combined = "\n".join(lines_buf)
+            tectonic_stderr = combined
+            if timed_out:
+                raise subprocess.TimeoutExpired(cmd, pass_timeout, output=combined)
+            stdout_all.append(f"=== Pass {passes} ({chosen}) ===\n" + combined[-4000:])
+            return subprocess.CompletedProcess(cmd, rc, stdout=combined, stderr=combined)
+
+        emit_progress(
+            "compiling",
+            f"正在进行第 {passes} 趟 {chosen} 编译…",
+            chosen,
+        )
+        cmd = [
+            engine_bin,
+            "-synctex=1",
+            "-interaction=nonstopmode",
+            "-file-line-error",
+            main_path.name,
+        ]
+        pass_timeout = 60
         proc = subprocess.run(
             cmd,
             cwd=str(build_dir),
@@ -639,10 +726,8 @@ def compile_tex(
             timeout=pass_timeout,
             **_no_window_kwargs(),
         )
-        combined = (proc.stdout or "")
+        combined = proc.stdout or ""
         if proc.stderr:
-            if chosen == "tectonic":
-                tectonic_stderr = proc.stderr
             combined = (combined + "\n" + proc.stderr).strip()
         stdout_all.append(f"=== Pass {passes} ({chosen}) ===\n" + combined[-4000:])
         return proc
@@ -657,6 +742,7 @@ def compile_tex(
             aux_path = build_dir / f"{stem}.aux"
             bcf_path = build_dir / f"{stem}.bcf"
             if bcf_path.exists() and engines.get("biber"):
+                emit_progress("bibtex", "正在运行 Biber 处理参考文献…", chosen)
                 b_proc = subprocess.run(
                     [engines["biber"], stem],
                     cwd=str(build_dir),
@@ -672,6 +758,7 @@ def compile_tex(
             elif aux_path.exists() and engines.get("bibtex"):
                 aux_text = aux_path.read_text(encoding="utf-8", errors="replace")
                 if "\\bibdata{" in aux_text and "\\citation{" in aux_text:
+                    emit_progress("bibtex", "正在运行 BibTeX 生成参考文献…", chosen)
                     b_proc = subprocess.run(
                         [engines["bibtex"], stem],
                         cwd=str(build_dir),
@@ -743,6 +830,7 @@ def compile_tex(
 
     pages_info: Dict[str, object] = {"page_count": 0, "pages": [], "renderer": "none"}
     if has_pdf:
+        emit_progress("rendering", "正在渲染高清分页预览…", chosen)
         pages_dir = build_dir / "pages"
         pages_info = render_pdf_pages(pdf_path, pages_dir, pdfrender_bin=pdfrender_bin)
 
