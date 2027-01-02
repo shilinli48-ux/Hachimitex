@@ -415,6 +415,10 @@
           App.toggleFoldProofs?.();
         } else if (act === "math_tools") {
           window.HachimitexMathStudio?.openMathToolsModal?.("notation");
+        } else if (act === "beamer_frame") {
+          window.HachimitexV07?.runBeamerFramePreview?.();
+        } else if (act === "journal_convert") {
+          window.HachimitexV07?.openJournalConvertModal?.();
         } else if (act === "global_search") {
           openGlobalSearch();
         } else if (act === "comment") {
@@ -568,7 +572,7 @@
     const code = ($("ocrResultCode") ? $("ocrResultCode").value : "").trim();
     const box = $("ocrMathPreview");
     if (!box || !window.HachimitexMath) return;
-    if (!code || code.includes("\\begin{table") || code.includes("\\begin{tabular")) {
+    if (!code || code.includes("\\begin{table") || code.includes("\\begin{tabular") || code.includes("\\begin{tikzcd") || code.includes("\\begin{tikzpicture")) {
       box.classList.add("hidden");
       box.innerHTML = "";
       return;

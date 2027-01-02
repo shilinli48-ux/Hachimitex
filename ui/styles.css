@@ -4420,3 +4420,444 @@ body.theme-dark .inline-edit-bar {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- v0.7.0 Math Workbench Tabs, Journal Re-Formatter & Cross-Project Import ---------- */
+.tg-legend-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  margin: 4px 0 8px;
+}
+.tg-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.tg-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 99px;
+  display: inline-block;
+}
+.tg-dot-thm { background: var(--primary); }
+.tg-dot-lem { background: #0d9488; }
+.tg-dot-def { background: #64748b; }
+.tg-dot-orphan { background: var(--warn); }
+.tg-dot-cycle { background: var(--err); }
+
+.tg-svg-wrap {
+  width: 100%;
+  min-height: 310px;
+  max-height: 46vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  position: relative;
+}
+.tg-svg-wrap svg {
+  display: block;
+}
+.tg-node { cursor: pointer; transition: opacity 0.16s ease; }
+.tg-node rect { transition: stroke-width 0.15s ease, filter 0.15s ease; }
+.tg-node.dimmed { opacity: 0.24; }
+.tg-edge { transition: opacity 0.16s ease, stroke-width 0.15s ease; }
+.tg-edge.dimmed { opacity: 0.14; }
+.tg-inspector {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tg-inspector-meta {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-top: 4px;
+}
+.tg-inspector-preview {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 6px;
+  max-height: 54px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Commutative Diagram (tikz-cd) Builder */
+.tikzcd-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.tikzcd-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.tikzcd-grid-stage {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 18px;
+  min-height: 230px;
+}
+.tikzcd-svg-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+.tikzcd-grid-cells {
+  position: relative;
+  z-index: 3;
+  display: grid;
+  gap: 38px 46px;
+  align-items: center;
+  justify-items: center;
+}
+.tikzcd-cell {
+  width: 100%;
+  max-width: 124px;
+  min-width: 72px;
+  position: relative;
+}
+.tikzcd-cell-input {
+  width: 100%;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}
+.tikzcd-cell-input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.tikzcd-cell.connect-src .tikzcd-cell-input {
+  border-color: var(--primary);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.tikzcd-cell-coord {
+  position: absolute;
+  top: -13px;
+  left: 3px;
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.tikzcd-arrow-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.tikzcd-arrow-bar input[type="text"] {
+  flex: 1;
+  min-width: 100px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.tikzcd-arrow-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 126px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  padding: 6px;
+}
+.tikzcd-arrow-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.tikzcd-code-pre {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  resize: vertical;
+}
+.tikzcd-insert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+/* Math-Mode Fast Snippets */
+.math-snip-add-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.math-snip-add-bar input {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.math-snip-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 7px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.math-snip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.math-snip-trigger {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--accent-soft);
+  padding: 2px 7px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.math-snip-body {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.math-snip-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Lossless Journal Re-Formatter Modal */
+.jc-target-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.jc-target-card {
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.jc-target-card:hover {
+  border-color: var(--primary);
+  background: var(--surface-hover);
+}
+.jc-target-card.active {
+  border-color: var(--primary);
+  background: var(--accent-soft);
+}
+.jc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.jc-card-desc {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 4px;
+  line-height: 1.4;
+}
+.jc-opts-row {
+  margin-bottom: 8px;
+}
+.jc-meta-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.jc-diff-box {
+  max-height: 36vh;
+}
+
+/* Cross-Project & Cloud File Import Modal */
+.imp-split-grid {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 12px;
+  min-height: 330px;
+}
+.imp-col-left,
+.imp-col-right {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 9px;
+}
+.imp-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.imp-col-head input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+.imp-sources-list,
+.imp-files-list {
+  flex: 1;
+  overflow-y: auto;
+  max-height: 36vh;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.imp-source-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  cursor: pointer;
+  text-align: left;
+}
+.imp-source-row:hover { border-color: var(--primary); }
+.imp-source-row.active {
+  border-color: var(--primary);
+  background: var(--accent-soft);
+}
+.imp-source-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.imp-source-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.imp-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  cursor: pointer;
+  font-size: 12px;
+}
+.imp-file-row:hover { border-color: var(--border-strong); }
+.imp-file-row.checked {
+  border-color: var(--primary);
+  background: var(--accent-soft);
+}
+.imp-file-path {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.imp-bib-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 820px) {
+  .tikzcd-workspace,
+  .imp-split-grid,
+  .jc-target-grid {
+    grid-template-columns: 1fr;
+  }
+}

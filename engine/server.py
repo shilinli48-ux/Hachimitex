@@ -29,6 +29,7 @@ from .agent import (
     stream_agent_turn,
     stream_autofix_loop,
 )
+from .beamer_tools import extract_beamer_frame_at_line, is_beamer_document
 from .bibtex import (
     add_bibtex_entry_to_project,
     list_project_bib_entries,
@@ -64,9 +65,14 @@ from .github_sync import (
     start_device_flow,
 )
 from .health_check import run_paper_health_check
+from .journal_convert import JOURNAL_TARGETS, convert_journal_format
 from .linter import lint_latex
 from .llm import LLMClient, LLMConfig
-from .math_tools import run_project_math_rename, scan_project_math_index
+from .math_tools import (
+    build_theorem_dependency_graph,
+    run_project_math_rename,
+    scan_project_math_index,
+)
 from .packages import analyze_packages, inject_missing_packages
 from .parser import parse_latex
 from .pdf_search import search_pdf_text
@@ -616,8 +622,24 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, {"templates": ctx.list_all_templates()})
                 return
 
+            if path == "/api/journal/targets":
+                self._send_json(200, {"ok": True, "targets": JOURNAL_TARGETS})
+                return
+
             if path == "/api/update/check":
-                self._send_json(200, check_for_updates(ctx.data_dir, current_version=APP_VERSION))
+                settings_now = ctx.store.get_all_settings()
+                tel_cfg = settings_now.get("telemetry") if isinstance(settings_now.get("telemetry"), dict) else {}
+                tel_enabled = bool(tel_cfg.get("enabled", True))
+                anon_cid = ctx.store.get_or_create_anon_client_id() if tel_enabled else None
+                self._send_json(
+                    200,
+                    check_for_updates(
+                        ctx.data_dir,
+                        current_version=APP_VERSION,
+                        client_id=anon_cid,
+                        telemetry_enabled=tel_enabled,
+                    ),
+                )
                 return
 
             if path == "/api/projects":
@@ -730,6 +752,24 @@ def make_handler(ctx: AppContext):
                     return
                 info = list_project_bib_entries(Path(str(proj["path"])), str(proj["main_file"]))
                 self._send_json(200, info)
+                return
+
+            m_imp_src = re.fullmatch(r"/api/projects/([^/]+)/import-sources", path)
+            if m_imp_src:
+                pid = m_imp_src.group(1)
+                if not ctx.store.get_project(pid):
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                include_cloud = ((qs.get("cloud") or ["1"])[0]).lower() not in {"0", "false", "no"}
+                api_base = _safe_github_base((qs.get("api_base") or [""])[0], GITHUB_API_BASE)
+                self._send_json(
+                    200,
+                    ctx.store.list_import_sources(
+                        exclude_project_id=pid,
+                        include_cloud=include_cloud,
+                        api_base=api_base,
+                    ),
+                )
                 return
 
             if path == "/api/settings":
@@ -1175,6 +1215,163 @@ def make_handler(ctx: AppContext):
                     )
                     if apply_changes and res.get("total_replacements"):
                         ctx.store.touch_project(pid)
+                    self._send_json(200, res)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            # 3a-quinquies. Cross-File Theorem/Lemma Dependency Graph (Zero-Token Local DAG)
+            m_thm_graph = re.fullmatch(r"/api/projects/([^/]+)/theorem-graph", path)
+            if m_thm_graph:
+                pid = m_thm_graph.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                active_file = str(body.get("active_file") or "") or None
+                active_source = body.get("active_source")
+                res = build_theorem_dependency_graph(
+                    Path(str(proj["path"])),
+                    main_file=str(proj.get("main_file") or "main.tex"),
+                    active_file=active_file,
+                    active_source=str(active_source) if active_source is not None else None,
+                )
+                self._send_json(200, res)
+                return
+
+            # 3a-sexies. Beamer Single-Frame Fast Preview
+            m_beamer_fp = re.fullmatch(r"/api/projects/([^/]+)/beamer/frame-preview", path)
+            if m_beamer_fp:
+                pid = m_beamer_fp.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                proj_dir = Path(str(proj["path"]))
+                rel_file = str(body.get("file") or proj.get("main_file") or "main.tex")
+                cursor_line = int(body.get("cursor_line") or 1)
+                if body.get("source") is not None:
+                    src_tex = str(body["source"])
+                else:
+                    fp = _safe_project_file(proj_dir, rel_file)
+                    src_tex = _read_text_smart(fp) if fp.is_file() else ""
+
+                extracted = extract_beamer_frame_at_line(src_tex, cursor_line=cursor_line)
+                if not extracted.get("ok"):
+                    self._send_json(400, extracted)
+                    return
+
+                settings = ctx.store.get_all_settings()["compiler"]
+                engine_pref = str(body.get("engine") or settings.get("engine", "auto"))
+                auto_pkgs = bool(settings.get("auto_packages", True))
+                build_res = compile_tex(
+                    str(extracted["single_frame_tex"]),
+                    proj_dir,
+                    ctx.build_root,
+                    rel_file,
+                    engine_pref,
+                    auto_pkgs,
+                    "frame",
+                    ctx.pdfrender_bin,
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": bool(build_res.get("has_pdf")),
+                        "frame_index": extracted["frame_index"],
+                        "total_frames": extracted["total_frames"],
+                        "frame_title": extracted["frame_title"],
+                        "start_line": extracted["start_line"],
+                        "end_line": extracted["end_line"],
+                        "frames": extracted["frames"],
+                        "build": build_res,
+                        "error": build_res.get("error") if not build_res.get("has_pdf") else None,
+                    },
+                )
+                return
+
+            # 3a-septies. Lossless Journal Template Re-Formatter (Preview Diff or Apply with Snapshot)
+            m_jconv = re.fullmatch(r"/api/projects/([^/]+)/journal/convert", path)
+            if m_jconv:
+                pid = m_jconv.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                proj_dir = Path(str(proj["path"]))
+                rel_file = str(body.get("file") or proj.get("main_file") or "main.tex")
+                fp = _safe_project_file(proj_dir, rel_file)
+                src_tex = str(body["source"]) if body.get("source") is not None else (_read_text_smart(fp) if fp.is_file() else "")
+                target_fmt = str(body.get("target_format") or "amsart").strip()
+                prefer_compilable = bool(body.get("prefer_compilable", True))
+                apply_changes = bool(body.get("apply", False))
+                try:
+                    res = convert_journal_format(
+                        src_tex,
+                        target_format=target_fmt,
+                        project_dir=proj_dir,
+                        prefer_compilable=prefer_compilable,
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+
+                res["file"] = rel_file
+                res["applied"] = False
+                if apply_changes:
+                    try:
+                        ctx.store.create_snapshot(pid, message=f"期刊无损改投前备份 -> {target_fmt}")
+                    except Exception:
+                        pass
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_text(str(res["converted_tex"]), encoding="utf-8")
+                    ctx.store.touch_project(pid)
+                    res["applied"] = True
+                self._send_json(200, res)
+                return
+
+            # 3a-octies. Cross-Project & Cloud Workspace File Import (e.g. .bib / .sty / .tex / figures)
+            m_imp_files = re.fullmatch(r"/api/projects/([^/]+)/import-sources/files", path)
+            if m_imp_files:
+                pid = m_imp_files.group(1)
+                if not ctx.store.get_project(pid):
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                api_base = _safe_github_base((body.get("api_base") or ""), GITHUB_API_BASE)
+                try:
+                    res = ctx.store.list_import_source_files(
+                        source_kind=str(body.get("source_kind") or "local"),
+                        source_id=str(body.get("source_id") or ""),
+                        api_base=api_base,
+                    )
+                    self._send_json(200, res)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            m_imp_run = re.fullmatch(r"/api/projects/([^/]+)/import-from-source", path)
+            if m_imp_run:
+                pid = m_imp_run.group(1)
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                api_base = _safe_github_base((body.get("api_base") or ""), GITHUB_API_BASE)
+                raw_paths = body.get("file_paths") if isinstance(body.get("file_paths"), list) else []
+                try:
+                    res = ctx.store.import_files_from_source(
+                        target_project_id=pid,
+                        source_kind=str(body.get("source_kind") or "local"),
+                        source_id=str(body.get("source_id") or ""),
+                        file_paths=[str(p) for p in raw_paths],
+                        bib_mode=str(body.get("bib_mode") or "merge").strip().lower(),
+                        target_bib=str(body.get("target_bib") or "").strip(),
+                        overwrite=bool(body.get("overwrite", False)),
+                        api_base=api_base,
+                    )
+                    pdir = Path(str(proj["path"]))
+                    res["files"] = _list_project_files(pdir)
+                    res["bib_info"] = list_project_bib_entries(pdir, str(proj.get("main_file") or "main.tex"))
                     self._send_json(200, res)
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})

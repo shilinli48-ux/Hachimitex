@@ -891,6 +891,13 @@ class LLMClient:
                     else "3. Output ONLY clean LaTeX code with no markdown fences or commentary."
                 )
             ),
+            "tikz": (
+                "You are a mathematician converting a hand-drawn diagram, commutative diagram, category-theory chart, or geometric sketch into clean, compilable LaTeX.\n"
+                "Rules:\n"
+                "1. If it is a commutative diagram (objects connected by labeled arrows, exact sequences, pullbacks, triangles, squares), output a clean `\\begin{tikzcd}...\\end{tikzcd}` block (requires `tikz-cd`) using standard `\\arrow[r, \"f\"]`, `hook`, `two heads`, `dashed`, `bend left` syntax.\n"
+                "2. If it is a geometric figure, graph, phase portrait, or schematic diagram, output a clean `\\begin{tikzpicture}...\\end{tikzpicture}` block.\n"
+                "3. Output ONLY the pure LaTeX code with no markdown fences or commentary."
+            ),
             "auto": (
                 "Inspect these image(s) carefully.\n"
                 "- If they contain a table, transcribe into a clean LaTeX `booktabs` three-line table (\\begin{table}[htbp]...\\end{table}).\n"

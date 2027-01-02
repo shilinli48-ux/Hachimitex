@@ -1,6 +1,11 @@
 name = "hachimitex"
 main = "worker.js"
-compatibility_date = "2026-06-01"
+compatibility_date = "2027-01-01"
+
+[[d1_databases]]
+binding = "TELEMETRY_DB"
+database_name = "hachimitex-telemetry"
+database_id = "bfe036f4-d5e4-4d11-b76c-407f94ac287c"
 
 [observability]
 enabled = true

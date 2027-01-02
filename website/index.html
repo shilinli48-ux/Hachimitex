@@ -320,7 +320,7 @@
       </div>
       <h1>写论文，本该如此轻快。</h1>
       <p class="hero-sub">
-        本地优先、Apple 极简设计的 AI 原生 LaTeX 科研写作工作台。专为数学与科研工作者打造：GitHub 单篇隐私协同与可视化冲突合并、跨文件引用补全与窥视、全论文符号表与安全重命名、多页手写推导识别核查、PDF 框选问 AI 与一键导出 Word。
+        本地优先、Apple 极简设计的 AI 原生 LaTeX 科研写作工作台。专为数学与科研工作者打造：跨文件定理依赖图、数学模式 Tab 极速短语、tikz-cd 交换图可视化绘制、Beamer 单帧极速预览、期刊模板一键无损改投，以及 GitHub 单篇隐私协同与云端跨项目导入。
       </p>
 
       <div class="dl-actions" id="dlActions">
@@ -406,8 +406,8 @@ the incremental cost obeys <span class="c-ref">\eqref{eq:latency}</span>:
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5A2 2 0 0 1 6 2.5h10v14H6a2 2 0 0 0-2 2v-14Z"/><path d="M4 16.5a2 2 0 0 1 2-2h10"/></svg></div>
-          <h3>数学智能编辑、符号表与安全重命名</h3>
-          <p>跨文件 \ref / \eqref / \cite 智能补全与悬停窥视，支持「节 / 理」双大纲、长证明折叠与括号环境自动闭合；全论文符号表自动检测宏与记号冲突，数学模式安全重命名绝不误伤英文正文与注释。</p>
+          <h3>数学工作台：依赖图、交换图与 Tab 极速短语</h3>
+          <p>跨文件定理依赖图自动检测循环与孤立引理；数学模式 Tab 极速短语支持多占位符跳转；tikz-cd 网格可视化绘制交换图并自动补宏包；兼备跨文件 \ref/\cite 补全窥视、符号表冲突检测与数学安全重命名。</p>
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14M8.5 8v8"/></svg></div>
@@ -421,13 +421,13 @@ the incremental cost obeys <span class="c-ref">\eqref{eq:latency}</span>:
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5 16.5 5.2v4.8c0 3.8-2.7 6.4-6.5 7.5-3.8-1.1-6.5-3.7-6.5-7.5V5.2L10 2.5Z"/><path d="m7.2 10 2 2 3.8-3.8"/></svg></div>
-          <h3>审稿 latexdiff PDF &amp; 一键导出 Word / arXiv</h3>
-          <p>对比快照或 Git 历史一键编译红删蓝增审稿对比 PDF；投稿前自动体检断链、残留 TODO 与低清图；一键导出 Word .docx（优先 Pandoc 原生公式，内置零依赖回退）与干净 arXiv 投稿 .zip。</p>
+          <h3>期刊无损改投、Beamer 单帧预览 &amp; 一键导出</h3>
+          <p>一键在 amsart / elsarticle / Springer / SIAM / IEEEtran / article 间无损改投（100% 保留正文与宏定义，先看 Diff 并自动留快照）；Beamer 支持单帧极速编译预览；内置审稿 latexdiff PDF、Word .docx 与 arXiv .zip 导出。</p>
         </article>
         <article class="card">
           <div class="card-icon"><svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M10 2.2a7.8 7.8 0 0 0-2.47 15.2c.39.07.53-.17.53-.38 0-.18-.01-.79-.01-1.44-2.16.47-2.62-.92-2.62-.92-.35-.9-.86-1.14-.86-1.14-.71-.48.05-.47.05-.47.78.06 1.2.8 1.2.8.69 1.2 1.82.85 2.27.65.07-.5.27-.85.49-1.05-1.72-.2-3.54-.86-3.54-3.83 0-.85.3-1.54.8-2.08-.08-.2-.35-.98.08-2.05 0 0 .65-.21 2.14.8a7.4 7.4 0 0 1 3.9 0c1.49-1.01 2.14-.8 2.14-.8.43 1.07.16 1.85.08 2.05.5.54.8 1.23.8 2.08 0 2.98-1.82 3.63-3.55 3.82.28.24.53.72.53 1.45 0 1.05-.01 1.89-.01 2.15 0 .21.14.45.54.38A7.8 7.8 0 0 0 10 2.2Z"/></svg></div>
-          <h3>GitHub 单篇隐私协同 &amp; 19 套期刊 / Beamer 模板</h3>
-          <p>个人草稿独享私有库 hachimitex-workspace（绝不扫描其他库）；开启共享自动隔离单篇协作库，支持邀请合作者、感知更新一键合并重编、可视化分块解冲突与批注互通；内置 19 套数学期刊与 Beamer 模板并支持自定义导入。</p>
+          <h3>GitHub 单篇隐私协同 &amp; 跨项目 / 云端文件导入</h3>
+          <p>个人草稿独享私有库 hachimitex-workspace，支持从其他本地或云端论文一键导入并智能去重合并 .bib 与样式文件；开启共享自动隔离单篇协作库，支持可视化分块解冲突与批注互通；内置 19 套数学期刊与 Beamer 模板。</p>
         </article>
       </div>
     </section>

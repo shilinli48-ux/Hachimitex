@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.6.0)"
+        description: "Release tag (e.g. v0.7.0)"
         required: true
-        default: "v0.6.0"
+        default: "v0.7.0"
 
 permissions:
   contents: write
@@ -25,7 +25,7 @@ jobs:
       - name: Verify Python & JS syntax
         run: |
           python3 -m compileall -q engine desktop
-          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/math_render.js"); checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); checkSyntax("ui/pro_features.js"); checkSyntax("ui/ai_agent.js"); checkSyntax("ui/math_studio.js"); checkSyntax("ui/collab.js"); print("JS_OK");'
+          /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -e 'checkSyntax("ui/math_render.js"); checkSyntax("ui/reference.js"); checkSyntax("ui/app.js"); checkSyntax("ui/pro_features.js"); checkSyntax("ui/ai_agent.js"); checkSyntax("ui/math_studio.js"); checkSyntax("ui/collab.js"); checkSyntax("ui/v07_tools.js"); print("JS_OK");'
 
       - name: Download & combine Universal Tectonic engine (arm64 + x86_64)
         run: |
@@ -204,27 +204,14 @@ jobs:
         run: |
           ls -lh all_assets/
           cat << 'EOF' > release_notes.md
-          ## Hachimitex 桌面端发布（macOS + Windows）
+          ### v0.7.0 更新内容
 
-          本地优先、Apple 极简设计的 AI 原生 LaTeX 论文编译工作台。
-
-          ### 下载说明（开箱即用，无需先装 TeX！）
-          - **macOS (Apple Silicon / Intel 通用版)**：下载 `Hachimitex-macOS.dmg`（或 `Hachimitex-macOS.zip`），拖入「应用程序」即可运行。已内置 **Universal Tectonic** 引擎与原生 PDFKit 高清渲染，首次编译自动联网按需缓存宏包；若本机已装 MacTeX / TeX Live 则自动优先使用完整版。
-            > 首次打开如遇 macOS 未签名拦截，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行 `xattr -cr /Applications/Hachimitex.app`。
-          - **Windows (64位压缩包)**：下载 `Hachimitex-Windows-x64.zip`，解压到任意目录后双击 `Hachimitex.exe` 即可直接编译出 PDF（已内置 **Tectonic** 编译引擎 + **PyMuPDF** 高清分页渲染 + **纯 Python SyncTeX** 双向跳转，彻底免安装配置；如需完全离线编译复杂中文/学位模板，也支持自动识别本机 MiKTeX / TeX Live）。
-
-          ### v0.6.0 更新：基于 GitHub 的单篇论文隐私协作、协同编译、可视化冲突合并与批注同步
-          - **单篇论文独立私有协作库（个人空间零暴露）**：
-            - 个人草稿继续留在唯一私有库 `hachimitex-workspace`；对任意论文点击顶栏「共享与协同」图标，即可为**本篇论文**单独创建私有协作库（`hachimitex-collab-*`），自动拆出隔离、绝不暴露个人空间内的其他论文
-            - 复用现有 GitHub 登录权限（无需重授权，依然**绝不扫描**用户其他代码库）；支持按 GitHub 用户名邀请「共同编辑 / 仅审阅」、撤回邀请、移除协作者；受邀合作者在软件内点「接受并打开」即可一键克隆并编译
-          - **后台感知更新 + 一键拉取合并并重编 PDF**：
-            - 后台低频检测远端新提交（不产生冗余 commit）；发现合作者更新时顶栏显示轻量提示胶囊，点击一键拉取合并并自动触发本机免费高速编译刷新 PDF
-          - **可视化分块冲突合并（绝不把 `<<<<<<< HEAD` 裸扔进编辑器）**：
-            - 不同文件或不同段落自动无感 3-way 合并；若合作者修改了同一段落，自动弹出可视化分块合并面板，每块支持一键选择「保留我的 / 采纳合作者 / 合并（我在前）/ 合并（对方在前）」，并支持随时安全取消合并，确认后自动提交并重编 PDF
-          - **非侵入批注互通 & 合作者改动 `latexdiff` 对比 PDF**：
-            - 协作项目批注自动镜像至 `.hachimitex/comments.json`（记录 `@作者`、并发时自动 JSON 合并、不污染 `.tex` 源码，导出 arXiv `.zip` 时自动剔除）
-            - 协作动态列表展示每次提交作者与改动文件，支持一键编译该次合作者改动的红删蓝增 `latexdiff` 对比 PDF
-          - **秒级增量热更新**：已装 `v0.3.5+` 老版本直接在软件内点「检查更新」，1 秒拉取 `Hachimitex-HotUpdate.zip` 即可原地升级，所有本地论文、API Key 与 GitHub 登录状态自动保留。
+          - **跨文件定理依赖图（零 Token 本地分析）**：在「数学工作台 → 定理依赖图」自动解析全论文 `theorem` / `lemma` / `proposition` / `definition` 与对应 `proof` 的引用关系，分层可视化依赖链，自动标红循环依赖与未引用孤立引理，单击高亮上下游、双击直达源码。
+          - **数学模式 Tab 极速短语**：仅在 `$...$` / `\[...\]` / `equation` / `align` 等数学模式内生效，内置 `//`、`bbR`、`sum`、`int`、`ip`、`pdv` 等 26 条高频短语，按 `Tab` 秒展开并支持在 `$1 → $2` 占位符间连续跳转，可在工作台与设置中自由增删或开关。
+          - **交换图 (`tikz-cd`) 可视化网格绘制 & 识图 `tikz` 模式**：支持 2×2 ~ 5×5 网格、交换方块 / 短正合列 / 拉回 / 三角预设、点击连线与多种箭头样式（实线 / 虚线 / 单射 / 满射 / 等号 / 弯箭 / 对侧标签），自动补齐 `\usepackage{tikz-cd}`；截图识别新增「交换图 / TikZ」模式。
+          - **Beamer 单帧极速预览**：在 `\documentclass{beamer}` 文档中格式栏自动浮现单帧预览按钮，仅编译光标所在的 `\begin{frame}...\end{frame}` 并保留完整导言区与当前章节导航，毫秒级验证单页排版。
+          - **期刊模板一键无损改投**：支持在 `amsart` / `elsarticle` / `Springer (sn-jnl)` / `SIAM (siamart220329)` / `IEEEtran` / `article` 间一键改投，仅重写类声明与封面元数据，100% 原样保留正文、定理、公式与自定义宏；先看红绿 Diff 再应用，应用前自动保存安全快照。
+          - **跨项目 / 云端空间导入文件**：左侧「项目文件」标题栏新增导入入口，支持统一浏览其他本地项目与专属云端空间 `hachimitex-workspace` 内的论文并勾选导入 `.bib` / `.sty` / `.cls` / `.tex` / 插图；导入 `.bib` 默认智能去重合并到本项目文献库，同名 `main.tex` 自动重命名不覆盖。
           EOF
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

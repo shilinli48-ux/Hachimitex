@@ -888,3 +888,259 @@ def run_project_math_rename(
         "changed_files": changed_files,
         "updated_current_source": updated_current_source,
     }
+
+
+REF_CALL_RE = re.compile(r"\\(?:eq|c|C|auto|page|name)?ref\*?\{([^}\n]+)\}")
+ORPHAN_CANDIDATE_KINDS: Set[str] = {"lemma", "lem", "proposition", "prop", "claim", "definition", "defn", "assumption", "assump"}
+MAIN_RESULT_KINDS: Set[str] = {"theorem", "thm", "corollary", "cor"}
+
+
+def build_theorem_dependency_graph(
+    project_dir: Path,
+    main_file: str = "main.tex",
+    active_file: Optional[str] = None,
+    active_source: Optional[str] = None,
+) -> Dict[str, object]:
+    """Build a cross-file Theorem/Lemma/Proposition/Proof Dependency Graph (Zero-Token Local Engine).
+
+    - Associates each `\\begin{proof}...\\end{proof}` with its target theorem (explicit `[Proof of ...\\ref{...}]`
+      or immediately preceding theorem in the same section).
+    - Extracts directed dependency edges (`A -> B` means `A` or its proof cites `B`).
+    - Detects dependency cycles (DFS) and orphan/unreferenced auxiliary results.
+    - Computes longest-path topological layers for clean DAG visualization.
+    """
+    tex_files = _list_tex_files(project_dir, main_file=main_file)
+    file_texts: Dict[str, str] = {}
+    for rel, fp in tex_files:
+        if active_file and rel == active_file and active_source is not None:
+            file_texts[rel] = active_source
+        else:
+            try:
+                file_texts[rel] = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+    if active_file and active_file.endswith(".tex") and active_source is not None and active_file not in file_texts:
+        file_texts[active_file] = active_source
+
+    nodes: List[Dict[str, object]] = []
+    node_by_id: Dict[str, Dict[str, object]] = {}
+    label_to_node_id: Dict[str, str] = {}
+    node_refs_raw: Dict[str, List[Tuple[str, str]]] = defaultdict(list)  # nid -> [(ref_key, via)]
+    global_ref_counts: Dict[str, int] = defaultdict(int)
+    pending_proofs: List[Tuple[str, Optional[str], str, List[str]]] = []  # (file, fallback_nid, header, refs)
+
+    for rel, text in file_texts.items():
+        lines = text.splitlines()
+        n_lines = len(lines)
+        clean_full = _strip_comments_preserve_len(text)
+        for m_ref in REF_CALL_RE.finditer(clean_full):
+            for rk in m_ref.group(1).split(","):
+                k = rk.strip()
+                if k:
+                    global_ref_counts[k] += 1
+
+        env_stack: List[Dict[str, object]] = []
+        current_section = "Document"
+        last_theorem_nid: Optional[str] = None
+        kind_counters: Dict[str, int] = defaultdict(int)
+
+        for idx, raw_line in enumerate(lines, start=1):
+            code = _strip_line_comment(raw_line)
+            m_sec = SECTION_RE.search(code)
+            if m_sec:
+                current_section = m_sec.group(2).strip() or m_sec.group(1)
+                last_theorem_nid = None
+
+            for m_beg in BEGIN_RE.finditer(code):
+                env_stack.append(
+                    {
+                        "env": m_beg.group(1),
+                        "title": (m_beg.group(2) or "").strip(),
+                        "start_line": idx,
+                        "labels": [],
+                        "refs": [],
+                    }
+                )
+
+            if env_stack:
+                for m_lab in LABEL_RE.finditer(code):
+                    k = m_lab.group(1).strip()
+                    if k:
+                        for frame in reversed(env_stack):
+                            b = str(frame["env"]).rstrip("*").lower()
+                            if b in THEOREM_ENVS or b == "proof":
+                                fl = frame["labels"]
+                                if isinstance(fl, list) and k not in fl:
+                                    fl.append(k)
+                                break
+                for m_rf in REF_CALL_RE.finditer(code):
+                    for rk in m_rf.group(1).split(","):
+                        k = rk.strip()
+                        if k:
+                            for frame in reversed(env_stack):
+                                b = str(frame["env"]).rstrip("*").lower()
+                                if b in THEOREM_ENVS or b == "proof":
+                                    fr = frame["refs"]
+                                    if isinstance(fr, list) and k not in fr:
+                                        fr.append(k)
+                                    break
+
+            for m_end in END_RE.finditer(code):
+                ename = m_end.group(1)
+                for s_i in range(len(env_stack) - 1, -1, -1):
+                    if env_stack[s_i]["env"] != ename:
+                        continue
+                    frame = env_stack.pop(s_i)
+                    base = ename.rstrip("*").lower()
+                    s_line = int(frame["start_line"])
+                    flabels = list(frame.get("labels") or [])
+                    frefs = list(frame.get("refs") or [])
+                    opt = str(frame.get("title") or "")
+
+                    if base in THEOREM_ENVS:
+                        zh = THEOREM_ENVS[base]
+                        kind_counters[zh] += 1
+                        num = kind_counters[zh]
+                        primary_label = flabels[0] if flabels else ""
+                        nid = f"n_{len(nodes) + 1}"
+                        short_label = f"{zh} {num}"
+                        display_title = f"{short_label} ({opt})" if opt else (f"{short_label} · {primary_label}" if primary_label else short_label)
+                        preview = _clean_preview_snippet(lines[s_line - 1 : min(n_lines, idx)], max_chars=260)
+                        node: Dict[str, object] = {
+                            "id": nid,
+                            "label": primary_label,
+                            "labels": flabels,
+                            "kind": base,
+                            "kind_zh": zh,
+                            "short_label": short_label,
+                            "title": display_title,
+                            "file": rel,
+                            "line": s_line,
+                            "end_line": idx,
+                            "section": current_section,
+                            "preview": preview,
+                            "has_proof": False,
+                            "in_degree": 0,
+                            "out_degree": 0,
+                            "total_ref_count": 0,
+                            "is_orphan": False,
+                            "is_main": base in MAIN_RESULT_KINDS,
+                            "in_cycle": False,
+                            "layer": 0,
+                        }
+                        nodes.append(node)
+                        node_by_id[nid] = node
+                        for lb in flabels:
+                            if lb not in label_to_node_id:
+                                label_to_node_id[lb] = nid
+                        for rf in frefs:
+                            node_refs_raw[nid].append((rf, "statement"))
+                        last_theorem_nid = nid
+                    elif base == "proof":
+                        pending_proofs.append((rel, last_theorem_nid, opt, frefs))
+                        last_theorem_nid = None
+                    break
+
+    # Attach proof references to their target theorem node
+    for _rel, fallback_nid, header, pre_refs in pending_proofs:
+        target_nid: Optional[str] = None
+        if header:
+            for m_hr in REF_CALL_RE.finditer(header):
+                for rk in m_hr.group(1).split(","):
+                    k = rk.strip()
+                    if k in label_to_node_id:
+                        target_nid = label_to_node_id[k]
+                        break
+                if target_nid:
+                    break
+        if target_nid is None:
+            target_nid = fallback_nid
+        if target_nid and target_nid in node_by_id:
+            node_by_id[target_nid]["has_proof"] = True
+            for rf in pre_refs:
+                node_refs_raw[target_nid].append((rf, "proof"))
+
+    # Build directed dependency edges (from_id depends on to_id)
+    edges: List[Dict[str, object]] = []
+    seen_edges: Set[Tuple[str, str]] = set()
+    adj: Dict[str, List[str]] = defaultdict(list)
+
+    for from_nid, ref_list in node_refs_raw.items():
+        for ref_key, via in ref_list:
+            to_nid = label_to_node_id.get(ref_key)
+            if not to_nid or to_nid == from_nid:
+                continue
+            pair = (from_nid, to_nid)
+            if pair in seen_edges:
+                continue
+            seen_edges.add(pair)
+            edges.append({"from_id": from_nid, "to_id": to_nid, "label_ref": ref_key, "via": via})
+            adj[from_nid].append(to_nid)
+            node_by_id[from_nid]["out_degree"] = int(node_by_id[from_nid]["out_degree"]) + 1
+            node_by_id[to_nid]["in_degree"] = int(node_by_id[to_nid]["in_degree"]) + 1
+
+    # Detect dependency cycles via 3-color DFS
+    color: Dict[str, int] = {str(n["id"]): 0 for n in nodes}  # 0=unvisited, 1=visiting, 2=done
+    path_stack: List[str] = []
+    cycles: List[List[str]] = []
+    cycle_nodes: Set[str] = set()
+
+    def _dfs(u: str) -> None:
+        color[u] = 1
+        path_stack.append(u)
+        for v in adj.get(u, []):
+            if color.get(v, 0) == 1:
+                idx_c = path_stack.index(v)
+                cyc = path_stack[idx_c:] + [v]
+                cycles.append(cyc)
+                cycle_nodes.update(cyc)
+            elif color.get(v, 0) == 0:
+                _dfs(v)
+        path_stack.pop()
+        color[u] = 2
+
+    for n in nodes:
+        nid = str(n["id"])
+        if color[nid] == 0:
+            _dfs(nid)
+
+    # Compute topological layer (0 = foundational/no deps; higher = depends on lower layers)
+    layer_memo: Dict[str, int] = {}
+
+    def _calc_layer(u: str, visiting: Set[str]) -> int:
+        if u in layer_memo:
+            return layer_memo[u]
+        if u in visiting:
+            return 0
+        visiting.add(u)
+        deps = adj.get(u, [])
+        lv = 0 if not deps else (1 + max(_calc_layer(v, visiting) for v in deps))
+        visiting.discard(u)
+        layer_memo[u] = lv
+        return lv
+
+    orphans: List[str] = []
+    for n in nodes:
+        nid = str(n["id"])
+        n["in_cycle"] = nid in cycle_nodes
+        n["layer"] = _calc_layer(nid, set())
+        ref_tot = sum(global_ref_counts.get(str(lb), 0) for lb in (n.get("labels") or []))
+        n["total_ref_count"] = ref_tot
+        is_orp = (str(n["kind"]) in ORPHAN_CANDIDATE_KINDS) and int(n["in_degree"]) == 0 and ref_tot == 0
+        n["is_orphan"] = is_orp
+        if is_orp:
+            orphans.append(nid)
+
+    return {
+        "ok": True,
+        "nodes": nodes,
+        "edges": edges,
+        "cycles": cycles,
+        "orphans": orphans,
+        "counts": {
+            "nodes": len(nodes),
+            "edges": len(edges),
+            "cycles": len(cycles),
+            "orphans": len(orphans),
+        },
+    }

@@ -81,9 +81,9 @@ const state = {
   autoSyncing: false,
   findState: { open: false, query: "", caseSensitive: false, regex: false, matches: [], activeIdx: -1 },
   acState: { open: false, items: [], activeIdx: 0, replaceStart: 0, replaceEnd: 0, kind: "" },
-  editorPrefs: { fontSize: 13, tabSize: 2, syntaxHighlight: true, autocomplete: true },
+  editorPrefs: { fontSize: 13, tabSize: 2, syntaxHighlight: true, autocomplete: true, mathSnippets: true },
   activeHelpTab: "guide",
-  appVersion: "0.6.0",
+  appVersion: "0.7.0",
   updateInfo: null,
   checkingUpdate: false,
   applyingUpdate: false,
@@ -145,7 +145,7 @@ async function init() {
     applyLayoutMode("split-lr", { silent: true });
   }
   const status = await api("GET", "/api/status");
-  state.appVersion = status.version || "0.6.0";
+  state.appVersion = status.version || "0.7.0";
   if ($("settingsVersionText")) $("settingsVersionText").textContent = `v${state.appVersion}`;
   if ($("updateCurrentVer")) $("updateCurrentVer").textContent = `v${state.appVersion}`;
   state.settings = status.settings;
@@ -884,6 +884,7 @@ async function loadFile(relPath) {
   initEditorHistoryForCurrentFile(data.content);
   updateLineNumbers();
   renderFileList();
+  window.HachimitexV07?.updateBeamerToolbar?.();
   if (relPath.endsWith(".tex")) {
     await runAnalyze();
     if (window.HachimitexMathStudio && typeof window.HachimitexMathStudio.refreshMathIndex === "function") {
@@ -2086,6 +2087,9 @@ async function runAnalyze() {
     renderDiagnosticsPanel(res.diagnostics, res.summary);
     if (window.HachimitexMathStudio && typeof window.HachimitexMathStudio.scheduleMathIndexRefresh === "function") {
       window.HachimitexMathStudio.scheduleMathIndexRefresh();
+    }
+    if (window.HachimitexV07 && typeof window.HachimitexV07.updateBeamerToolbar === "function") {
+      window.HachimitexV07.updateBeamerToolbar();
     }
   } catch (err) {
     console.error("analyze error:", err);
@@ -4511,6 +4515,12 @@ function bindEvents() {
       }
     }
     if (e.key === "Tab") {
+      if (!e.shiftKey && window.HachimitexV07 && typeof window.HachimitexV07.tryHandleMathTab === "function") {
+        if (window.HachimitexV07.tryHandleMathTab(editor)) {
+          e.preventDefault();
+          return;
+        }
+      }
       e.preventDefault();
       recordEditorHistory({ force: true, kind: "pre_tab" });
       const s = editor.selectionStart;
@@ -5601,6 +5611,13 @@ function bindEvents() {
     if (!state.editorPrefs.autocomplete) closeAutocomplete();
     saveAndApplyEditorPrefs();
   });
+  if ($("prefMathSnippets")) {
+    $("prefMathSnippets").addEventListener("change", () => {
+      state.editorPrefs.mathSnippets = $("prefMathSnippets").checked;
+      saveAndApplyEditorPrefs();
+      if ($("chkMathSnippetsTab")) $("chkMathSnippetsTab").checked = state.editorPrefs.mathSnippets;
+    });
+  }
   document.querySelectorAll("#prefThemeGroup .seg-btn").forEach((b) => {
     b.addEventListener("click", () => {
       applyTheme(b.dataset.theme);
@@ -5629,6 +5646,18 @@ function bindEvents() {
     $("chkAutoPullOpen").checked = $("prefAutoPullOpen").checked;
     $("chkAutoPullOpen").dispatchEvent(new Event("change"));
   });
+  if ($("prefTelemetryEnabled")) {
+    $("prefTelemetryEnabled").addEventListener("change", async () => {
+      const enabled = Boolean($("prefTelemetryEnabled").checked);
+      try {
+        const updated = await api("PUT", "/api/settings", { telemetry: { enabled } });
+        state.settings = updated;
+        showToast(enabled ? "已开启匿名版本统计" : "已关闭匿名版本统计（检查更新不再携带匿名设备号）");
+      } catch (err) {
+        showToast(`保存失败：${err.message}`);
+      }
+    });
+  }
   $("btnSettingsOpenApi").addEventListener("click", () => {
     closeModal("modalSettings");
     $("btnApiSettings").click();
@@ -5727,6 +5756,8 @@ function applyEditorPrefs() {
   if ($("prefTabSize")) $("prefTabSize").value = String(ts);
   if ($("prefSyntaxHighlight")) $("prefSyntaxHighlight").checked = state.editorPrefs.syntaxHighlight !== false;
   if ($("prefAutocomplete")) $("prefAutocomplete").checked = state.editorPrefs.autocomplete !== false;
+  if ($("prefMathSnippets")) $("prefMathSnippets").checked = state.editorPrefs.mathSnippets !== false;
+  if ($("chkMathSnippetsTab")) $("chkMathSnippetsTab").checked = state.editorPrefs.mathSnippets !== false;
   renderEditorHighlight();
   positionEditorLineFlash();
 }
@@ -5757,6 +5788,10 @@ function openSettingsModal(tabName = "editor") {
   if ($("prefTargetLang")) $("prefTargetLang").value = $("targetLangSelect").value;
   if ($("prefAutoSyncCompile")) $("prefAutoSyncCompile").checked = $("chkAutoSyncCompile").checked;
   if ($("prefAutoPullOpen")) $("prefAutoPullOpen").checked = $("chkAutoPullOpen").checked;
+  if ($("prefTelemetryEnabled")) {
+    const tel = state.settings && state.settings.telemetry;
+    $("prefTelemetryEnabled").checked = !tel || tel.enabled !== false;
+  }
   switchSettingsTab(tabName);
   openModal("modalSettings");
 }
@@ -5793,6 +5828,13 @@ function executeCommandById(cmdId) {
     case "autofix_loop": return window.HachimitexAgent?.runAutofixLoop?.();
     case "research_agent": return window.HachimitexAgent?.openResearchMode?.();
     case "collab": return window.HachimitexCollab?.openCollabModal?.();
+    case "math_tools": return window.HachimitexMathStudio?.openMathToolsModal?.("notation");
+    case "thm_graph": return window.HachimitexMathStudio?.openMathToolsModal?.("thmgraph");
+    case "tikzcd_builder": return window.HachimitexMathStudio?.openMathToolsModal?.("tikzcd");
+    case "math_snippets": return window.HachimitexMathStudio?.openMathToolsModal?.("snippets");
+    case "beamer_frame": return window.HachimitexV07?.runBeamerFramePreview?.();
+    case "journal_convert": return window.HachimitexV07?.openJournalConvertModal?.();
+    case "import_project_file": return window.HachimitexV07?.openImportProjectFileModal?.();
     case "settings": return openSettingsModal();
     case "check_update": return openUpdateModal();
     case "api_guide": return openHelpModal("api");
@@ -5824,7 +5866,7 @@ function renderSettingsCommands() {
   const container = $("settingsCommandList");
   const ref = window.HACHIMITEX_REF;
   if (!container || !ref) return;
-  const runnable = new Set(["compile", "project_hub", "save", "undo", "redo", "find", "replace", "global_search", "ai_drawer", "inline_edit", "autofix_loop", "research_agent", "vision_ocr", "history_diff", "health_check", "templates_gallery", "zotero", "jump_pdf", "translate", "bib", "sidebar", "layout_lr", "layout_tb", "layout_editor", "layout_pdf", "popout_pdf", "export_zip", "check_update", "api_guide", "tex_guide", "help"]);
+  const runnable = new Set(["compile", "project_hub", "collab", "save", "undo", "redo", "find", "replace", "global_search", "ai_drawer", "inline_edit", "autofix_loop", "research_agent", "vision_ocr", "math_tools", "thm_graph", "tikzcd_builder", "math_snippets", "beamer_frame", "journal_convert", "import_project_file", "history_diff", "health_check", "templates_gallery", "zotero", "jump_pdf", "translate", "bib", "sidebar", "layout_lr", "layout_tb", "layout_editor", "layout_pdf", "popout_pdf", "export_zip", "check_update", "api_guide", "tex_guide", "help"]);
   container.innerHTML = ref.COMMANDS.map(
     (c) => `
     <div class="ref-cmd-row">
@@ -6319,7 +6361,7 @@ function renderUpdateModal(errorMsg = "") {
   const btnRelaunch = $("btnRelaunchAfterUpdate");
   if (!curEl || !latEl || !badgeEl || !msgEl) return;
 
-  curEl.textContent = `v${state.appVersion || "0.6.0"}`;
+  curEl.textContent = `v${state.appVersion || "0.7.0"}`;
   if (btnCheck) btnCheck.disabled = state.checkingUpdate || state.applyingUpdate;
 
   if (state.checkingUpdate) {
@@ -6513,6 +6555,8 @@ window.HachimitexApp = {
   refreshProjectBibInfo,
   insertCiteAtCursor,
   insertSnippetAtCursor,
+  injectPackageIntoPreamble,
+  saveAndApplyEditorPrefs,
   uploadAndInsertImageBlob,
   readBlobAsDataURL,
   renderBuildResults,

@@ -249,7 +249,13 @@
             项目文件
           </span>
           <div class="section-header-actions">
-            <button id="btnUploadProjectFiles" class="icon-btn icon-btn-xs" data-tip="导入文件" aria-label="导入文件">
+            <button id="btnImportFromProject" class="icon-btn icon-btn-xs" data-tip="从其他/云端项目导入" aria-label="从其他项目导入">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.2 11.4H3.4A2.2 2.2 0 0 1 3 7.1a3.6 3.6 0 0 1 7-.9 2.6 2.6 0 0 1 3.4 2.5 2.5 2.5 0 0 1-1.6 2.4"/>
+                <path d="M8 7.5v5.8M5.8 11.1 8 13.3l2.2-2.2"/>
+              </svg>
+            </button>
+            <button id="btnUploadProjectFiles" class="icon-btn icon-btn-xs" data-tip="导入本地文件" aria-label="导入文件">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M8 10.5v-7M5.5 6 8 3.5 10.5 6M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2"/>
               </svg>
@@ -395,8 +401,14 @@
           <button type="button" class="fmt-btn" data-fmt="fold_proofs" data-tip="折叠所有证明块" aria-label="折叠证明">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h10M3 12h10M5.5 6.8 8 9.2l2.5-2.4"/></svg>
           </button>
-          <button type="button" class="fmt-btn" data-fmt="math_tools" data-tip="符号表与安全重命名" aria-label="符号表与重命名">
+          <button type="button" class="fmt-btn" data-fmt="math_tools" data-tip="数学工作台（符号/依赖图/交换图/短语）" aria-label="数学工作台">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M12.2 3.2H4.2l4.4 4.8-4.4 4.8h8"/></svg>
+          </button>
+          <button type="button" id="btnBeamerFramePreview" class="fmt-btn fmt-btn-accent hidden" data-fmt="beamer_frame" data-tip="Beamer 单帧极速预览" aria-label="单帧预览">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="8.5" rx="1.5"/><path d="M6.6 5.6 10 7.3 6.6 9V5.6Z" fill="currentColor" stroke="none"/><path d="M5.5 13.5h5"/></svg>
+          </button>
+          <button type="button" id="btnJournalConvert" class="fmt-btn" data-fmt="journal_convert" data-tip="期刊无损改投" aria-label="期刊改投">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 5.4h8.6M9.6 3.2 11.8 5.4 9.6 7.6"/><path d="M12.8 10.6H4.2M6.4 8.4 4.2 10.6 6.4 12.8"/></svg>
           </button>
           <button type="button" class="fmt-btn" data-fmt="global_search" data-tip="全局查找|⇧⌘F" aria-label="全局查找">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.8" cy="6.8" r="3.8"/><path d="m9.8 9.8 3.2 3.2M2.5 12.8h4"/></svg>
@@ -1293,6 +1305,16 @@
             </div>
             <div class="setting-row">
               <div>
+                <div class="setting-title">数学模式 Tab 极速短语</div>
+                <div class="setting-sub">在公式内输入 <code>//</code>、<code>bbR</code>、<code>sum</code> 等按 Tab 秒展开并支持多占位符跳转</div>
+              </div>
+              <label class="apple-switch">
+                <input type="checkbox" id="prefMathSnippets" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
                 <div class="setting-title">界面外观主题</div>
                 <div class="setting-sub">Apple 极简浅色或深色模式</div>
               </div>
@@ -1363,7 +1385,17 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.6.0</span></div>
+                <div class="setting-title">匿名版本统计</div>
+                <div class="setting-sub">仅在检查更新时发送随机匿名设备号、系统与版本号用于统计活跃设备数，绝不收集任何论文或个人数据</div>
+              </div>
+              <label class="apple-switch">
+                <input type="checkbox" id="prefTelemetryEnabled" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.7.0</span></div>
                 <div class="setting-sub">仅拉取约 150 KB 增量代码包，1 秒升级，无需重新下载完整安装包</div>
               </div>
               <button id="btnCheckUpdateFromSettings" type="button" class="btn btn-tinted">检查更新</button>
@@ -1491,7 +1523,7 @@
         <div class="update-ver-card">
           <div class="update-ver-col">
             <span class="update-ver-label">当前版本</span>
-            <strong id="updateCurrentVer" class="update-ver-num">v0.6.0</strong>
+            <strong id="updateCurrentVer" class="update-ver-num">v0.7.0</strong>
           </div>
           <span class="update-ver-arrow">→</span>
           <div class="update-ver-col">
@@ -1548,6 +1580,7 @@
             <button type="button" class="seg-btn active" data-ocrmode="auto">智能</button>
             <button type="button" class="seg-btn" data-ocrmode="formula">公式</button>
             <button type="button" class="seg-btn" data-ocrmode="derivation">手写推导 / 证明</button>
+            <button type="button" class="seg-btn" data-ocrmode="tikz">交换图 / TikZ</button>
             <button type="button" class="seg-btn" data-ocrmode="table">三线表</button>
           </div>
           <label class="btn btn-xs btn-subtle" style="cursor:pointer;">
@@ -1745,10 +1778,13 @@
     <div class="modal-card modal-xl">
       <div class="modal-header">
         <div class="bib-modal-title-row">
-          <h3>数学符号表与安全重命名</h3>
+          <h3>数学科研工作台</h3>
           <div class="segmented" id="mathToolsTabs">
             <button type="button" class="seg-btn active" data-mathtab="notation">符号表与冲突</button>
-            <button type="button" class="seg-btn" data-mathtab="rename">数学安全重命名</button>
+            <button type="button" class="seg-btn" data-mathtab="rename">安全重命名</button>
+            <button type="button" class="seg-btn" data-mathtab="thmgraph">定理依赖图</button>
+            <button type="button" class="seg-btn" data-mathtab="tikzcd">交换图 (tikz-cd)</button>
+            <button type="button" class="seg-btn" data-mathtab="snippets">极速短语</button>
           </div>
         </div>
         <button class="modal-close" data-close="modalMathTools" aria-label="关闭">
@@ -1794,6 +1830,125 @@
           <div id="mathRenamePreview" class="math-rename-preview">
             <div class="muted-hint">输入原符号与目标符号后点「预览 Diff」，确认无误再应用（应用前自动备份快照）。</div>
           </div>
+        </div>
+
+        <!-- Tab 3: Cross-File Theorem Dependency Graph -->
+        <div id="mathTab-thmgraph" class="hidden">
+          <div class="math-tools-top">
+            <span id="thmGraphSummary" class="muted-hint" style="padding:0;">正在分析全论文定理、引理与证明依赖链…</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div class="segmented" id="thmGraphFilterGroup">
+                <button type="button" class="seg-btn active" data-tgfilter="all">全部</button>
+                <button type="button" class="seg-btn" data-tgfilter="orphan">孤立引理</button>
+                <button type="button" class="seg-btn" data-tgfilter="cycle">循环依赖</button>
+              </div>
+              <button id="btnRefreshThmGraph" type="button" class="btn btn-xs btn-subtle">重新扫描</button>
+            </div>
+          </div>
+          <div class="tg-legend-bar">
+            <span class="tg-legend-item"><i class="tg-dot tg-dot-thm"></i>定理 / 推论</span>
+            <span class="tg-legend-item"><i class="tg-dot tg-dot-lem"></i>引理 / 命题</span>
+            <span class="tg-legend-item"><i class="tg-dot tg-dot-def"></i>定义 / 假设</span>
+            <span class="tg-legend-item"><i class="tg-dot tg-dot-orphan"></i>未引用孤立引理</span>
+            <span class="tg-legend-item"><i class="tg-dot tg-dot-cycle"></i>循环依赖警告</span>
+            <span class="muted-hint" style="margin-left:auto;padding:0;">单击高亮上下游 · 双击直达源码</span>
+          </div>
+          <div id="thmGraphSvgWrap" class="tg-svg-wrap">
+            <div class="muted-hint">正在构建依赖图…</div>
+          </div>
+          <div id="thmGraphInspector" class="tg-inspector hidden"></div>
+        </div>
+
+        <!-- Tab 4: Commutative Diagram (tikz-cd) Visual Builder -->
+        <div id="mathTab-tikzcd" class="hidden">
+          <div class="tikzcd-top-bar">
+            <label class="bib-opt-inline">行
+              <select id="tikzcdRows" class="select-apple select-mini">
+                <option value="2" selected>2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="5">5</option>
+              </select>
+            </label>
+            <label class="bib-opt-inline">列
+              <select id="tikzcdCols" class="select-apple select-mini">
+                <option value="2" selected>2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="5">5</option>
+              </select>
+            </label>
+            <select id="tikzcdPreset" class="select-apple select-mini">
+              <option value="">常用交换图模板…</option>
+              <option value="square">交换方块 (A→B→D / A→C→D)</option>
+              <option value="exact">短正合列 (0→A→B→C→0)</option>
+              <option value="pullback">拉回 / 笛卡尔方阵</option>
+              <option value="triangle">交换三角</option>
+            </select>
+            <button id="tikzcdConnectToggle" type="button" class="btn btn-xs btn-tinted">点击连线：关</button>
+            <button id="btnTikzcdReset" type="button" class="btn btn-xs btn-subtle">清空</button>
+          </div>
+
+          <div class="tikzcd-workspace">
+            <div class="tikzcd-canvas-col">
+              <div id="tikzcdGridStage" class="tikzcd-grid-stage">
+                <svg id="tikzcdSvgOverlay" class="tikzcd-svg-overlay"></svg>
+                <div id="tikzcdGridCells" class="tikzcd-grid-cells"></div>
+              </div>
+              <div class="tikzcd-arrow-bar" id="tikzcdArrowForm">
+                <select id="tikzcdArrowFrom" class="select-apple select-mini" title="起点"></select>
+                <span class="math-rename-arrow">→</span>
+                <select id="tikzcdArrowTo" class="select-apple select-mini" title="终点"></select>
+                <input id="tikzcdArrowLabel" type="text" placeholder="标签（如 f, \varphi）" spellcheck="false" autocomplete="off" />
+                <select id="tikzcdArrowStyle" class="select-apple select-mini" title="箭头样式">
+                  <option value="">实线 →</option>
+                  <option value="dashed">虚线 ⇢</option>
+                  <option value="hook">单射 ↪</option>
+                  <option value="two heads">满射 ↠</option>
+                  <option value="equal">等号 =</option>
+                  <option value="mapsto">映射 ↦</option>
+                  <option value="bend left=25">左弯 ↷</option>
+                  <option value="bend right=25">右弯 ↶</option>
+                </select>
+                <label class="bib-opt-check"><input type="checkbox" id="tikzcdArrowSwap" /><span>对侧标签</span></label>
+                <button id="btnTikzcdAddArrow" type="button" class="btn btn-xs btn-primary">添加箭头</button>
+              </div>
+            </div>
+            <div class="tikzcd-side-col">
+              <div class="math-sub-head">箭头列表（点击可删）</div>
+              <div id="tikzcdArrowList" class="tikzcd-arrow-list"></div>
+              <div class="math-sub-head" style="margin-top:8px;">实时 LaTeX 代码</div>
+              <textarea id="tikzcdCodePreview" class="tikzcd-code-pre" rows="7" spellcheck="false"></textarea>
+              <div class="tikzcd-insert-row">
+                <label class="bib-opt-check"><input type="checkbox" id="chkTikzcdAutoPkg" checked /><span>自动补 <code>tikz-cd</code> 宏包</span></label>
+                <div style="display:flex;gap:6px;">
+                  <button id="btnTikzcdCopy" type="button" class="btn btn-xs btn-subtle">复制</button>
+                  <button id="btnTikzcdInsert" type="button" class="btn btn-xs btn-primary">插入光标处</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 5: Math-Mode Fast Snippets (Tab Expansion) -->
+        <div id="mathTab-snippets" class="hidden">
+          <div class="math-tools-top">
+            <label class="bib-opt-check">
+              <input type="checkbox" id="chkMathSnippetsTab" checked />
+              <span><strong>启用数学模式 Tab 极速短语</strong>（仅在 <code>$...$</code> / <code>equation</code> / <code>align</code> 内生效，连续按 Tab 跳转 <code>$1</code> → <code>$2</code>）</span>
+            </label>
+            <button id="btnResetMathSnips" type="button" class="btn btn-xs btn-subtle">恢复默认</button>
+          </div>
+          <div class="math-snip-add-bar">
+            <input id="mathSnipTrigger" type="text" placeholder="触发词（如 //、bbR、grad）" spellcheck="false" autocomplete="off" style="width:155px;" />
+            <input id="mathSnipBody" type="text" placeholder="展开模板（用 $1、$2 标占位符，如 \frac{$1}{$2}）" spellcheck="false" autocomplete="off" style="flex:1;" />
+            <input id="mathSnipDesc" type="text" placeholder="简短说明（可选）" autocomplete="off" style="width:140px;" />
+            <button id="btnAddMathSnip" type="button" class="btn btn-xs btn-primary">添加短语</button>
+          </div>
+          <div class="bib-search-bar" style="margin-bottom:8px;">
+            <input id="mathSnipSearch" type="text" placeholder="筛选触发词、LaTeX 展开或说明…" autocomplete="off" spellcheck="false" />
+          </div>
+          <div id="mathSnippetsList" class="math-snip-list"></div>
         </div>
       </div>
       <div class="modal-footer">
@@ -1939,6 +2094,105 @@
     </div>
   </div>
 
+  <!-- Modal 18: Lossless Academic Journal Template Re-Formatter -->
+  <div id="modalJournalConvert" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <div class="bib-modal-title-row">
+          <h3>期刊模板一键无损改投</h3>
+          <span id="jcCurrentFormat" class="badge badge-muted">当前：article</span>
+        </div>
+        <button class="modal-close" data-close="modalJournalConvert" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">仅重写导言区类声明与封面元数据（标题/作者/机构/摘要/关键词/MSC），<strong>100% 原样保留正文所有章节、定理、证明、公式、自定义宏与引用</strong>，应用前自动留快照。</p>
+        <div id="jcTargetGrid" class="jc-target-grid"></div>
+        <div class="jc-opts-row">
+          <label class="bib-opt-check">
+            <input type="checkbox" id="chkJcPreferCompilable" checked />
+            <span>优先开箱可编译模式（如目录缺少 <code>sn-jnl.cls</code> / <code>siamart*.cls</code> 时自动用兼容版式并附一键替换注释）</span>
+          </label>
+        </div>
+        <div id="jcMetaSummary" class="jc-meta-bar"></div>
+        <div id="jcNotesBox" class="info-box hidden" style="margin-bottom:8px;"></div>
+        <div id="jcDiffBox" class="diff-viewer-body jc-diff-box">
+          <div class="muted-hint">选择上方目标期刊，实时预览无损改投 Diff…</div>
+        </div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <span class="muted-hint" style="padding:0;">应用后支持 <code>⌘Z</code> 撤回，也可从历史快照一键恢复。</span>
+        <div class="modal-footer-right">
+          <button class="btn btn-subtle" data-close="modalJournalConvert">取消</button>
+          <button id="btnJcApply" type="button" class="btn btn-tinted" disabled>仅应用改投</button>
+          <button id="btnJcApplyCompile" type="button" class="btn btn-primary" disabled>应用并立即编译</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 19: Cross-Project & Cloud Workspace File Import (.bib / .sty / .tex / figures) -->
+  <div id="modalImportProjectFile" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h3>从其他 / 云端项目导入文件</h3>
+        <button class="modal-close" data-close="modalImportProjectFile" aria-label="关闭">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">快速复用其他本地论文或专属云端空间（<code>hachimitex-workspace</code>）里的 <code>.bib</code> 文献库、自定义 <code>.sty</code>/<code>.cls</code> 宏包或插图，导入前自动创建安全快照。</p>
+        <div class="imp-split-grid">
+          <div class="imp-col-left">
+            <div class="imp-col-head">
+              <input id="impSourceSearch" type="text" placeholder="搜索来源项目…" autocomplete="off" />
+              <button id="btnImpRefreshSources" type="button" class="btn btn-xs btn-subtle">刷新</button>
+            </div>
+            <div id="impCloudHint" class="muted-hint hidden" style="padding:4px 2px 6px;"></div>
+            <div id="impSourcesList" class="imp-sources-list">
+              <div class="muted-hint">正在加载本地与云端项目…</div>
+            </div>
+          </div>
+          <div class="imp-col-right">
+            <div class="imp-col-head">
+              <strong id="impSelectedSourceTitle" style="font-size:12.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">请先在左侧选择来源论文</strong>
+              <div class="segmented" id="impFileFilterGroup">
+                <button type="button" class="seg-btn active" data-impkind="all">全部</button>
+                <button type="button" class="seg-btn" data-impkind="bib">.bib</button>
+                <button type="button" class="seg-btn" data-impkind="style">样式</button>
+                <button type="button" class="seg-btn" data-impkind="tex">.tex</button>
+                <button type="button" class="seg-btn" data-impkind="image">图片</button>
+              </div>
+            </div>
+            <div id="impFilesList" class="imp-files-list">
+              <div class="muted-hint">选择左侧任意本地或云端论文，勾选需要导入的文件。</div>
+            </div>
+            <div id="impBibModeRow" class="imp-bib-mode-row hidden">
+              <label class="bib-opt-inline"><code>.bib</code> 导入方式
+                <select id="impBibModeSelect" class="select-apple select-mini">
+                  <option value="merge" selected>智能去重合并到本项目 .bib（推荐）</option>
+                  <option value="copy">直接复制为独立 .bib 文件</option>
+                </select>
+              </label>
+              <label class="bib-opt-inline" id="impTargetBibWrap">目标文献库
+                <select id="impTargetBibSelect" class="select-apple select-mini"></select>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div id="impResultBox" class="test-result hidden" style="margin-top:10px;"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <span class="muted-hint" style="padding:0;">同名文件默认自动重命名（绝不覆盖本项目 <code>main.tex</code>）。</span>
+        <div class="modal-footer-right">
+          <button class="btn btn-subtle" data-close="modalImportProjectFile">关闭</button>
+          <button id="btnImpConfirm" type="button" class="btn btn-primary" disabled>导入选中文件</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/math_render.js"></script>
   <script src="/static/reference.js"></script>
   <script src="/static/app.js"></script>
@@ -1946,5 +2200,6 @@
   <script src="/static/ai_agent.js"></script>
   <script src="/static/math_studio.js"></script>
   <script src="/static/collab.js"></script>
+  <script src="/static/v07_tools.js"></script>
 </body>
 </html>

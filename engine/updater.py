@@ -11,8 +11,10 @@ from __future__ import annotations
 import ast
 import io
 import json
+import platform
 import shutil
 import ssl
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -69,10 +71,50 @@ def _http_get_bytes(url: str, timeout: int = 20, headers: Optional[Dict[str, str
         return resp.read()
 
 
-def fetch_latest_release_info(timeout: int = 12) -> Dict[str, object]:
-    """Query edge-cached website API first, falling back to GitHub Releases API."""
+def _detect_platform_tag() -> Tuple[str, str]:
+    """Return coarse `(os_name, arch)` tuple like `('mac', 'arm64')` or `('win', 'x64')`."""
+    if sys.platform == "darwin":
+        os_name = "mac"
+    elif sys.platform == "win32":
+        os_name = "win"
+    else:
+        os_name = "linux"
+    mach = (platform.machine() or "").lower()
+    if mach in ("arm64", "aarch64"):
+        arch = "arm64"
+    elif mach in ("x86_64", "amd64", "x64"):
+        arch = "x64"
+    else:
+        arch = mach[:16] or "unknown"
+    return os_name, arch
+
+
+def fetch_latest_release_info(
+    timeout: int = 12,
+    client_id: Optional[str] = None,
+    app_version: Optional[str] = None,
+    telemetry_enabled: bool = True,
+) -> Dict[str, object]:
+    """Query edge-cached website API first (piggybacking anonymous version/OS count if enabled),
+    falling back to GitHub Releases API (never sends client_id to GitHub).
+    """
+    primary_url = UPDATE_CHECK_URL
+    cid = (client_id or "").strip()
+    if telemetry_enabled and cid:
+        os_name, arch = _detect_platform_tag()
+        qs = urllib.parse.urlencode(
+            {
+                "v": (app_version or APP_VERSION).strip(),
+                "os": os_name,
+                "arch": arch,
+                "cid": cid,
+            }
+        )
+        sep = "&" if "?" in primary_url else "?"
+        primary_url = f"{primary_url}{sep}{qs}"
+
     errors: List[str] = []
-    for url in (UPDATE_CHECK_URL, GITHUB_RELEASE_API):
+    for url in (primary_url, GITHUB_RELEASE_API):
         try:
             raw = _http_get_bytes(url, timeout=timeout, headers={"Accept": "application/vnd.github+json"})
             data = json.loads(raw.decode("utf-8", errors="replace"))
@@ -85,13 +127,22 @@ def fetch_latest_release_info(timeout: int = 12) -> Dict[str, object]:
     raise ValueError(f"无法连接更新服务器，请检查网络连接（{errors[0] if errors else '未知错误'}）")
 
 
-def check_for_updates(data_dir: Path, current_version: str = APP_VERSION) -> Dict[str, object]:
+def check_for_updates(
+    data_dir: Path,
+    current_version: str = APP_VERSION,
+    client_id: Optional[str] = None,
+    telemetry_enabled: bool = True,
+) -> Dict[str, object]:
     """Compare local running version & staged override against latest published release."""
-    rel = fetch_latest_release_info()
-    latest_tag = str(rel.get("tag_name") or "").strip()
-    latest_ver = latest_tag.lstrip("vV")
     override_ver = read_override_version(data_dir)
     effective_installed = override_ver if (override_ver and is_newer_version(override_ver, current_version)) else current_version
+    rel = fetch_latest_release_info(
+        client_id=client_id,
+        app_version=effective_installed,
+        telemetry_enabled=telemetry_enabled,
+    )
+    latest_tag = str(rel.get("tag_name") or "").strip()
+    latest_ver = latest_tag.lstrip("vV")
 
     assets = rel.get("assets") if isinstance(rel.get("assets"), list) else []
     hot_asset = None

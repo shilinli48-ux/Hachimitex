@@ -23,6 +23,12 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from .bibtex import (
+    add_bibtex_entry_to_project,
+    list_project_bib_entries,
+    parse_bib_entries,
+    resolve_project_bib_files,
+)
 from .github_sync import (
     DEFAULT_GITHUB_CLIENT_ID,
     DEFAULT_GITHUB_OAUTH_PROXY,
@@ -301,6 +307,9 @@ class WorkspaceStore:
                 "oauth_proxy_url": "",
                 "token_fallback": "",
             },
+            "telemetry": {
+                "enabled": True,
+            },
             # Keep backward-compat alias for legacy callers/tests
             "account": {
                 "logged_in": False,
@@ -569,8 +578,22 @@ class WorkspaceStore:
             if "vault_path" in patch["account"] and isinstance(cur.get("sync"), dict):
                 cur["sync"]["vault_path"] = patch["account"]["vault_path"]
 
+        # 4. Privacy-first anonymous usage stats preference
+        if isinstance(patch.get("telemetry"), dict) and isinstance(cur.get("telemetry"), dict):
+            if "enabled" in patch["telemetry"]:
+                cur["telemetry"]["enabled"] = bool(patch["telemetry"]["enabled"])
+
         self.set_setting("app_settings", cur)
         return self.get_all_settings()
+
+    def get_or_create_anon_client_id(self) -> str:
+        """Return a stable, purely random 32-hex anonymous installation ID (zero PII)."""
+        existing = self.get_setting("anon_install_id", "")
+        if isinstance(existing, str) and re.fullmatch(r"[0-9a-f]{32}", existing):
+            return existing
+        new_id = os.urandom(16).hex()
+        self.set_setting("anon_install_id", new_id)
+        return new_id
 
     # ---------- Projects ----------
     def list_projects(self) -> List[Dict[str, object]]:
@@ -2189,3 +2212,373 @@ class WorkspaceStore:
             except Exception as exc:
                 skipped.append(f"{proj['name']}（{str(exc)[:40]}）")
         return {"ok": True, "workspace_pulled": ws_pulled, "pulled": pulled, "skipped": skipped}
+
+    # ---------- Cross-Project & Cloud Workspace File Import (e.g. .bib / .sty / .tex / figures) ----------
+    @staticmethod
+    def _classify_import_file(rel: str) -> str:
+        ext = Path(rel).suffix.lower()
+        if ext == ".bib":
+            return "bib"
+        if ext == ".tex":
+            return "tex"
+        if ext in {".cls", ".sty", ".bst", ".def", ".cfg"}:
+            return "style"
+        if ext in {".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg", ".webp"}:
+            return "image"
+        return "other"
+
+    @staticmethod
+    def _scan_local_importable_files(project_dir: Path) -> List[Dict[str, object]]:
+        ignore_exts = {
+            ".aux", ".log", ".out", ".toc", ".nav", ".snm", ".bbl", ".blg",
+            ".fls", ".fdb_latexmk", ".gz", ".synctex", ".xdv", ".dvi", ".lof", ".lot",
+        }
+        out: List[Dict[str, object]] = []
+        if not project_dir.is_dir():
+            return out
+        for p in sorted(project_dir.rglob("*")):
+            if not p.is_file():
+                continue
+            rel_path = p.relative_to(project_dir)
+            if any(part.startswith(".") or part == "_build" for part in rel_path.parts):
+                continue
+            ext = p.suffix.lower()
+            if ext in ignore_exts:
+                continue
+            rel_str = str(rel_path).replace("\\", "/")
+            try:
+                sz = p.stat().st_size
+            except OSError:
+                continue
+            out.append(
+                {
+                    "path": rel_str,
+                    "name": p.name,
+                    "ext": ext,
+                    "size": sz,
+                    "kind": WorkspaceStore._classify_import_file(rel_str),
+                }
+            )
+        rank = {"bib": 0, "style": 1, "tex": 2, "image": 3, "other": 4}
+        out.sort(key=lambda x: (rank.get(str(x["kind"]), 9), str(x["path"]).lower()))
+        return out
+
+    def list_import_sources(
+        self,
+        exclude_project_id: str = "",
+        include_cloud: bool = True,
+        api_base: str = GITHUB_API_BASE,
+    ) -> Dict[str, object]:
+        """List local projects and `hachimitex-workspace` cloud papers available for cross-project file import."""
+        exclude_ws_folder = ""
+        if exclude_project_id:
+            cur_proj = self.get_project(exclude_project_id)
+            if cur_proj:
+                exclude_ws_folder = self._workspace_folder_of(Path(str(cur_proj["path"]))) or ""
+
+        sources: List[Dict[str, object]] = []
+        local_ws_folders: set = set()
+
+        for proj in self.list_projects():
+            if not proj.get("exists"):
+                continue
+            pid = str(proj["id"])
+            if pid == exclude_project_id:
+                continue
+            pdir = Path(str(proj["path"]))
+            ws_folder = self._workspace_folder_of(pdir) or ""
+            if ws_folder:
+                local_ws_folders.add(ws_folder)
+            files = self._scan_local_importable_files(pdir)
+            bib_cnt = sum(1 for f in files if f["kind"] == "bib")
+            sources.append(
+                {
+                    "source_kind": "local",
+                    "source_id": pid,
+                    "name": str(proj["name"]),
+                    "workspace_folder": ws_folder,
+                    "file_count": len(files),
+                    "bib_count": bib_cnt,
+                    "location_label": "本地 + 云端空间" if ws_folder else "本地项目",
+                }
+            )
+
+        cloud_logged_in = False
+        cloud_error = ""
+        if include_cloud:
+            token, _ = self.resolve_github_token()
+            gh_st = self.get_github_status(include_gh_cli=False)
+            if token and gh_st.get("logged_in"):
+                cloud_logged_in = True
+                try:
+                    ws = self.github_get_workspace(sync_local=False, api_base=api_base)
+                    for paper in ws.get("papers") or []:
+                        folder = str(paper.get("folder") or "")
+                        if not folder or folder == exclude_ws_folder:
+                            continue
+                        if folder in local_ws_folders:
+                            continue
+                        sources.append(
+                            {
+                                "source_kind": "workspace_cloud",
+                                "source_id": folder,
+                                "name": str(paper.get("name") or folder),
+                                "workspace_folder": folder,
+                                "file_count": int(paper.get("file_count") or 0),
+                                "bib_count": None,
+                                "location_label": f"云端空间 ({WORKSPACE_REPO_NAME})",
+                            }
+                        )
+                except Exception as exc:
+                    cloud_error = str(exc)
+
+        return {
+            "ok": True,
+            "sources": sources,
+            "cloud_logged_in": cloud_logged_in,
+            "cloud_error": cloud_error,
+        }
+
+    def list_import_source_files(
+        self,
+        source_kind: str,
+        source_id: str,
+        api_base: str = GITHUB_API_BASE,
+    ) -> Dict[str, object]:
+        """List files inside a selected local project or `hachimitex-workspace` cloud paper."""
+        kind = (source_kind or "local").strip().lower()
+        sid = (source_id or "").strip()
+        if not sid:
+            raise ValueError("请选择来源项目")
+
+        if kind == "local":
+            proj = self.get_project(sid)
+            if not proj:
+                raise ValueError("来源本地项目不存在")
+            pdir = Path(str(proj["path"]))
+            if not pdir.is_dir():
+                raise ValueError("来源项目目录不存在")
+            files = self._scan_local_importable_files(pdir)
+            return {
+                "ok": True,
+                "source_kind": "local",
+                "source_id": sid,
+                "source_name": str(proj["name"]),
+                "files": files,
+            }
+
+        if kind == "workspace_cloud":
+            token, _ = self.resolve_github_token()
+            gh_st = self.get_github_status(include_gh_cli=False)
+            if not token or not gh_st.get("logged_in"):
+                raise ValueError("请先登录 GitHub 账号以浏览云端空间文件")
+            owner = str(gh_st.get("login") or "").strip()
+            client = GitHubClient(token, api_base=api_base)
+            repo = client.ensure_workspace_repo(owner_login=owner, repo_name=WORKSPACE_REPO_NAME, private=True)
+            branch = str(repo.get("default_branch") or "main")
+            files = client.list_workspace_paper_files(
+                owner=str(repo.get("owner") or owner),
+                repo_name=str(repo["name"]),
+                branch=branch,
+                folder=sid,
+            )
+            return {
+                "ok": True,
+                "source_kind": "workspace_cloud",
+                "source_id": sid,
+                "source_name": sid,
+                "files": files,
+            }
+
+        raise ValueError(f"不支持的导入来源类型：{kind}")
+
+    def import_files_from_source(
+        self,
+        target_project_id: str,
+        source_kind: str,
+        source_id: str,
+        file_paths: List[str],
+        bib_mode: str = "merge",  # "merge" | "copy"
+        target_bib: str = "",
+        overwrite: bool = False,
+        api_base: str = GITHUB_API_BASE,
+    ) -> Dict[str, object]:
+        """Import selected files (`.bib`, `.sty`, `.cls`, `.tex`, figures) from a local or cloud paper into target project."""
+        target_proj = self.get_project(target_project_id)
+        if not target_proj:
+            raise ValueError("目标项目不存在")
+        target_dir = Path(str(target_proj["path"])).resolve()
+        if not target_dir.is_dir():
+            raise ValueError("目标项目目录不存在")
+        main_file = str(target_proj.get("main_file") or "main.tex")
+
+        clean_paths = [
+            str(fp).strip().replace("\\", "/").lstrip("/")
+            for fp in (file_paths or [])
+            if str(fp).strip()
+        ]
+        if not clean_paths:
+            raise ValueError("请至少勾选一个要导入的文件")
+
+        kind = (source_kind or "local").strip().lower()
+        sid = (source_id or "").strip()
+        if not sid:
+            raise ValueError("缺少来源项目标识")
+
+        src_dir: Optional[Path] = None
+        gh_client: Optional[GitHubClient] = None
+        gh_owner = ""
+        gh_repo_name = WORKSPACE_REPO_NAME
+        gh_branch = "main"
+
+        if kind == "local":
+            src_proj = self.get_project(sid)
+            if not src_proj:
+                raise ValueError("来源本地项目不存在")
+            src_dir = Path(str(src_proj["path"])).resolve()
+            if not src_dir.is_dir():
+                raise ValueError("来源项目目录不存在")
+        elif kind == "workspace_cloud":
+            token, _ = self.resolve_github_token()
+            gh_st = self.get_github_status(include_gh_cli=False)
+            if not token or not gh_st.get("logged_in"):
+                raise ValueError("请先登录 GitHub 账号以导入云端文件")
+            gh_owner = str(gh_st.get("login") or "").strip()
+            gh_client = GitHubClient(token, api_base=api_base)
+            repo = gh_client.ensure_workspace_repo(owner_login=gh_owner, repo_name=WORKSPACE_REPO_NAME, private=True)
+            gh_owner = str(repo.get("owner") or gh_owner)
+            gh_repo_name = str(repo["name"])
+            gh_branch = str(repo.get("default_branch") or "main")
+        else:
+            raise ValueError(f"不支持的导入来源类型：{kind}")
+
+        self.create_snapshot(target_project_id, f"跨项目导入 {len(clean_paths)} 个文件前备份")
+
+        _, default_bib, _ = resolve_project_bib_files(target_dir, main_file)
+        chosen_bib = (target_bib or "").strip() or default_bib
+        if not chosen_bib.endswith(".bib"):
+            chosen_bib += ".bib"
+
+        copied: List[Dict[str, object]] = []
+        merged_bibs: List[Dict[str, object]] = []
+        total_bib_added = 0
+        total_bib_skipped = 0
+
+        for rel in clean_paths:
+            rel_parts = Path(rel).parts
+            if not rel_parts or ".." in rel_parts or any(p.startswith(".") or p == "_build" for p in rel_parts):
+                raise ValueError(f"非法文件路径：{rel}")
+
+            if kind == "local":
+                assert src_dir is not None
+                src_fp = (src_dir / rel).resolve()
+                if src_dir not in src_fp.parents or not src_fp.is_file():
+                    raise ValueError(f"来源文件不存在：{rel}")
+                raw_bytes = src_fp.read_bytes()
+            else:
+                assert gh_client is not None
+                raw_bytes = gh_client.download_repo_file_bytes(
+                    owner=gh_owner,
+                    repo_name=gh_repo_name,
+                    branch=gh_branch,
+                    repo_path=f"{sid}/{rel}",
+                )
+
+            if len(raw_bytes) > 25 * 1024 * 1024:
+                raise ValueError(f"文件过大（超过 25 MB）：{rel}")
+
+            is_bib = rel.lower().endswith(".bib")
+            if is_bib and bib_mode == "merge":
+                bib_text = ""
+                for enc in ("utf-8", "utf-8-sig", "gb18030", "latin-1"):
+                    try:
+                        bib_text = raw_bytes.decode(enc)
+                        break
+                    except UnicodeDecodeError:
+                        continue
+                entries = parse_bib_entries(bib_text)
+                existing_info = list_project_bib_entries(target_dir, main_file)
+                existing_by_key = {
+                    str(e.get("key") or ""): str(e.get("title") or "").strip().lower()
+                    for e in existing_info.get("entries", [])
+                }
+                added_here = 0
+                skipped_here = 0
+                for ent in entries:
+                    ek = str(ent.get("key") or "").strip()
+                    et = str(ent.get("title") or "").strip().lower()
+                    if ek and ek in existing_by_key and (not et or not existing_by_key[ek] or existing_by_key[ek] == et):
+                        skipped_here += 1
+                        continue
+                    r = add_bibtex_entry_to_project(
+                        target_dir,
+                        bibtex=str(ent["raw"]),
+                        bib_file=chosen_bib,
+                        main_file=main_file,
+                        title=str(ent.get("title") or ""),
+                        doi=str(ent.get("doi") or ""),
+                    )
+                    if r.get("added"):
+                        added_here += 1
+                        existing_by_key[str(r.get("cite_key") or ek)] = et
+                    else:
+                        skipped_here += 1
+                total_bib_added += added_here
+                total_bib_skipped += skipped_here
+                merged_bibs.append(
+                    {
+                        "source_path": rel,
+                        "target_bib": chosen_bib,
+                        "added": added_here,
+                        "skipped": skipped_here,
+                        "total_parsed": len(entries),
+                    }
+                )
+                continue
+
+            # Direct copy (safe collision handling so existing main.tex or files are never silently clobbered)
+            dest = (target_dir / rel).resolve()
+            if target_dir not in dest.parents:
+                raise ValueError(f"非法目标路径：{rel}")
+            renamed = False
+            if dest.exists() and (not overwrite or rel == main_file):
+                stem = dest.stem
+                suf = dest.suffix
+                cand = dest.with_name(f"{stem}_imported{suf}")
+                idx = 2
+                while cand.exists():
+                    cand = dest.with_name(f"{stem}_imported_{idx}{suf}")
+                    idx += 1
+                dest = cand
+                renamed = True
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(raw_bytes)
+            dest_rel = str(dest.relative_to(target_dir)).replace("\\", "/")
+            copied.append(
+                {
+                    "source_path": rel,
+                    "dest_path": dest_rel,
+                    "renamed": renamed,
+                    "size": len(raw_bytes),
+                }
+            )
+
+        self.touch_project(target_project_id)
+        summary_parts: List[str] = []
+        if merged_bibs:
+            msg_bib = f"已智能合并 {total_bib_added} 条文献到 {chosen_bib}"
+            if total_bib_skipped:
+                msg_bib += f"（自动去重跳过 {total_bib_skipped} 条）"
+            summary_parts.append(msg_bib)
+        if copied:
+            summary_parts.append(f"已复制 {len(copied)} 个文件到本项目")
+
+        return {
+            "ok": True,
+            "copied": copied,
+            "merged_bibs": merged_bibs,
+            "total_bib_added": total_bib_added,
+            "total_bib_skipped": total_bib_skipped,
+            "target_bib": chosen_bib,
+            "message": "；".join(summary_parts) or "导入完成",
+        }

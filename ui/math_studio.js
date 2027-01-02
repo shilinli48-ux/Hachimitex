@@ -231,8 +231,13 @@
     document.querySelectorAll("#mathToolsTabs .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.mathtab === tab);
     });
-    if ($("mathTab-notation")) $("mathTab-notation").classList.toggle("hidden", tab !== "notation");
-    if ($("mathTab-rename")) $("mathTab-rename").classList.toggle("hidden", tab !== "rename");
+    ["notation", "rename", "thmgraph", "tikzcd", "snippets"].forEach((t) => {
+      const pane = $(`mathTab-${t}`);
+      if (pane) pane.classList.toggle("hidden", tab !== t);
+    });
+    if (window.HachimitexV07 && typeof window.HachimitexV07.onMathToolsTabShown === "function") {
+      window.HachimitexV07.onMathToolsTabShown(tab);
+    }
   }
 
   function renderMathToolsContent(data) {

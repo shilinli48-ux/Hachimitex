@@ -3058,6 +3058,497 @@ A & B & C \\
                 self.assertTrue(ldiff_res["ok"], f"collab latexdiff pdf failed: {ldiff_res}")
                 self.assertTrue(ldiff_res["build"]["has_pdf"])
 
+    def test_30_anonymous_telemetry_opt_out_and_updater_params(self) -> None:
+        """Verify privacy-first anonymous install ID, update-check piggybacking, GitHub isolation, and opt-out toggle."""
+        import io
+        from unittest import mock
+
+        import engine.updater as upd_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            h_cls = make_handler(ctx)
+
+            # 1. Anonymous ID is random 32-hex and stable across calls
+            cid1 = ctx.store.get_or_create_anon_client_id()
+            cid2 = ctx.store.get_or_create_anon_client_id()
+            self.assertEqual(cid1, cid2)
+            self.assertRegex(cid1, r"^[0-9a-f]{32}$")
+
+            # 2. Telemetry enabled by default -> attaches v/os/arch/cid ONLY to UPDATE_CHECK_URL
+            seen_urls = []
+
+            def fake_get_bytes(url, timeout=20, headers=None):
+                seen_urls.append(url)
+                return json.dumps({"tag_name": "v0.6.0", "assets": []}).encode("utf-8")
+
+            with mock.patch.object(upd_mod, "_http_get_bytes", side_effect=fake_get_bytes):
+                out_buf = io.BytesIO()
+                st_box = {"code": 0}
+
+                class FakeGet(h_cls):
+                    def __init__(self):
+                        self.path = "/api/update/check"
+                        self.command = "GET"
+                        self.headers = {}
+                        self.rfile = io.BytesIO(b"")
+                        self.wfile = out_buf
+                        self.close_connection = False
+
+                    def send_response(self, code, message=None):
+                        st_box["code"] = code
+
+                    def send_header(self, k, v):
+                        pass
+
+                    def end_headers(self):
+                        pass
+
+                    def log_message(self, fmt, *args):
+                        pass
+
+                FakeGet().do_GET()
+                self.assertEqual(st_box["code"], 200)
+                self.assertEqual(len(seen_urls), 1)
+                self.assertIn(f"cid={cid1}", seen_urls[0])
+                self.assertIn("os=", seen_urls[0])
+                self.assertIn("v=", seen_urls[0])
+
+            # 3. Fallback to GitHub NEVER sends cid!
+            seen_fallback = []
+
+            def fake_fail_primary(url, timeout=20, headers=None):
+                seen_fallback.append(url)
+                if "hachimitex.pages.dev" in url:
+                    raise OSError("primary offline")
+                return json.dumps({"tag_name": "v0.6.0", "assets": []}).encode("utf-8")
+
+            with mock.patch.object(upd_mod, "_http_get_bytes", side_effect=fake_fail_primary):
+                upd_mod.check_for_updates(ctx.data_dir, current_version="0.6.0", client_id=cid1, telemetry_enabled=True)
+                self.assertEqual(len(seen_fallback), 2)
+                self.assertIn(f"cid={cid1}", seen_fallback[0])
+                self.assertNotIn("cid=", seen_fallback[1])
+
+            # 4. User disables telemetry in settings -> ZERO params sent!
+            ctx.store.update_settings({"telemetry": {"enabled": False}})
+            self.assertFalse(ctx.store.get_all_settings()["telemetry"]["enabled"])
+            seen_optout = []
+
+            def fake_optout(url, timeout=20, headers=None):
+                seen_optout.append(url)
+                return json.dumps({"tag_name": "v0.6.0", "assets": []}).encode("utf-8")
+
+            with mock.patch.object(upd_mod, "_http_get_bytes", side_effect=fake_optout):
+                out_buf2 = io.BytesIO()
+
+                class FakeGet2(h_cls):
+                    def __init__(self):
+                        self.path = "/api/update/check"
+                        self.command = "GET"
+                        self.headers = {}
+                        self.rfile = io.BytesIO(b"")
+                        self.wfile = out_buf2
+                        self.close_connection = False
+
+                    def send_response(self, code, message=None):
+                        pass
+
+                    def send_header(self, k, v):
+                        pass
+
+                    def end_headers(self):
+                        pass
+
+                    def log_message(self, fmt, *args):
+                        pass
+
+                FakeGet2().do_GET()
+                self.assertEqual(seen_optout, [upd_mod.UPDATE_CHECK_URL])
+
+    def test_31_v07_theorem_graph_beamer_journal_and_cloud_import(self) -> None:
+        """Verify v0.7.0 features: theorem dependency graph, Beamer single-frame compile,
+        lossless journal converter, tikz-cd auto-package & OCR mode, and local/cloud cross-project file import.
+        """
+        import base64
+        import io
+        from unittest import mock
+
+        import engine.github_sync as gh_mod
+        from engine.beamer_tools import extract_beamer_frame_at_line, is_beamer_document
+        from engine.journal_convert import convert_journal_format
+        from engine.llm import LLMClient, LLMConfig
+        from engine.packages import analyze_packages
+        from engine.parser import parse_latex
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            h_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                h_cls(sock, ("127.0.0.1", 0), None)
+                head, _, payload = sock._out.getvalue().partition(b"\r\n\r\n")
+                return int(head.splitlines()[0].decode().split()[1]), json.loads(payload.decode())
+
+            # ---------- 1. Cross-File Theorem Dependency Graph ----------
+            pdir = tmp_path / "paper_dag"
+            (pdir / "sections").mkdir(parents=True)
+            main_dag_tex = (
+                "\\documentclass{article}\n"
+                "\\usepackage{amsmath,amssymb,amsthm,booktabs}\n"
+                "\\newcommand{\\R}{\\mathbb{R}}\n"
+                "\\newtheorem{theorem}{Theorem}[section]\n"
+                "\\newtheorem{lemma}[theorem]{Lemma}\n"
+                "\\newtheorem{proposition}[theorem]{Proposition}\n"
+                "\\newtheorem{definition}[theorem]{Definition}\n"
+                "\\title{Spectral Gap Bounds}\n"
+                "\\author{Alice Researcher}\n"
+                "\\begin{document}\n"
+                "\\maketitle\n"
+                "\\begin{abstract}\n"
+                "We establish sharp spectral bounds on $\\R^d$.\n"
+                "\\end{abstract}\n"
+                "\\section{Preliminaries}\n"
+                "\\begin{definition}[Energy Functional]\\label{def:base}\n"
+                "Let $E(u) = \\int_{\\R^d} |\\nabla u|^2\\,dx$.\n"
+                "\\end{definition}\n"
+                "\\begin{lemma}[Auxiliary Bound]\\label{lem:aux}\n"
+                "By Definition~\\ref{def:base}, $E(u) \\ge 0$.\n"
+                "\\end{lemma}\n"
+                "\\begin{lemma}[Unused Orphan]\\label{lem:unused}\n"
+                "Never referenced anywhere.\n"
+                "\\end{lemma}\n"
+                "\\begin{theorem}[Main Result]\\label{thm:main}\n"
+                "Every minimizer satisfies $\\|u\\| \\le 1$.\n"
+                "\\end{theorem}\n"
+                "\\input{sections/proofs}\n"
+                "\\end{document}\n"
+            )
+            proofs_tex = (
+                "\\section{Proofs}\n"
+                "\\begin{proof}[Proof of Theorem~\\ref{thm:main}]\n"
+                "Applying Lemma~\\ref{lem:aux} completes the bound.\n"
+                "\\end{proof}\n"
+                "\\begin{proposition}[Cycle A]\\label{prop:cyc1}\n"
+                "Follows from Proposition~\\ref{prop:cyc2}.\n"
+                "\\end{proposition}\n"
+                "\\begin{proposition}[Cycle B]\\label{prop:cyc2}\n"
+                "Follows from Proposition~\\ref{prop:cyc1}.\n"
+                "\\end{proposition}\n"
+            )
+            (pdir / "main.tex").write_text(main_dag_tex, encoding="utf-8")
+            (pdir / "sections" / "proofs.tex").write_text(proofs_tex, encoding="utf-8")
+            ctx.store.register_project("p_dag", "DAG Paper", pdir, "main.tex", "blank")
+
+            code, g_res = invoke("POST", "/api/projects/p_dag/theorem-graph", {})
+            self.assertEqual(code, 200)
+            self.assertTrue(g_res["ok"])
+            by_lbl = {n["label"]: n for n in g_res["nodes"] if n.get("label")}
+            self.assertIn("def:base", by_lbl)
+            self.assertIn("lem:aux", by_lbl)
+            self.assertIn("thm:main", by_lbl)
+            self.assertTrue(by_lbl["thm:main"]["has_proof"])
+            self.assertTrue(by_lbl["lem:unused"]["is_orphan"])
+            self.assertFalse(by_lbl["lem:aux"]["is_orphan"])
+            self.assertTrue(by_lbl["prop:cyc1"]["in_cycle"])
+            self.assertTrue(by_lbl["prop:cyc2"]["in_cycle"])
+            self.assertGreaterEqual(g_res["counts"]["cycles"], 1)
+            self.assertGreater(by_lbl["thm:main"]["layer"], by_lbl["lem:aux"]["layer"])
+            self.assertGreater(by_lbl["lem:aux"]["layer"], by_lbl["def:base"]["layer"])
+
+            # ---------- 2. Beamer Single-Frame Fast Preview ----------
+            bdir = tmp_path / "beamer_deck"
+            bdir.mkdir()
+            beamer_tex = (
+                "\\documentclass{beamer}\n"
+                "\\title{Math Seminar}\n"
+                "\\begin{document}\n"
+                "\\begin{frame}\n"
+                "  \\titlepage\n"
+                "\\end{frame}\n"
+                "\\section{Main Results}\n"
+                "\\begin{frame}\n"
+                "  \\frametitle{Key Lemma}\n"
+                "  We prove $\\sum_{n=1}^{\\infty} n^{-2} = \\pi^2/6$.\n"
+                "\\end{frame}\n"
+                "\\begin{frame}{Conclusion}\n"
+                "  Thank you.\n"
+                "\\end{frame}\n"
+                "\\end{document}\n"
+            )
+            (bdir / "slides.tex").write_text(beamer_tex, encoding="utf-8")
+            ctx.store.register_project("p_beamer", "Seminar Slides", bdir, "slides.tex", "beamer")
+
+            self.assertTrue(is_beamer_document(beamer_tex))
+            self.assertFalse(is_beamer_document(main_dag_tex))
+            ext = extract_beamer_frame_at_line(beamer_tex, cursor_line=10)
+            self.assertTrue(ext["ok"])
+            self.assertEqual(ext["frame_index"], 2)
+            self.assertEqual(ext["total_frames"], 3)
+            self.assertEqual(ext["frame_title"], "Key Lemma")
+            self.assertIn("\\section{Main Results}", str(ext["single_frame_tex"]))
+            self.assertNotIn("Thank you.", str(ext["single_frame_tex"]))
+
+            code, bf_res = invoke(
+                "POST",
+                "/api/projects/p_beamer/beamer/frame-preview",
+                {"file": "slides.tex", "cursor_line": 10},
+            )
+            self.assertEqual(code, 200, f"Beamer single-frame compile failed: {bf_res}")
+            self.assertTrue(bf_res["ok"], f"Beamer single-frame PDF failed: {bf_res}")
+            self.assertEqual(bf_res["frame_index"], 2)
+            self.assertTrue(bf_res["build"]["has_pdf"])
+
+            # Non-beamer document returns 400 cleanly
+            code_nb, nb_res = invoke(
+                "POST",
+                "/api/projects/p_dag/beamer/frame-preview",
+                {"file": "main.tex", "cursor_line": 5},
+            )
+            self.assertEqual(code_nb, 400)
+            self.assertFalse(nb_res["is_beamer"])
+
+            # ---------- 3. Lossless Journal Template Re-Formatter ----------
+            code, jt = invoke("GET", "/api/journal/targets")
+            self.assertEqual(code, 200)
+            self.assertGreaterEqual(len(jt["targets"]), 6)
+
+            for fmt in ("amsart", "elsarticle", "springer", "siam", "IEEEtran", "article"):
+                conv = convert_journal_format(main_dag_tex, target_format=fmt, project_dir=pdir, prefer_compilable=True)
+                out_tex = str(conv["converted_tex"])
+                self.assertIn("\\newcommand{\\R}{\\mathbb{R}}", out_tex)
+                self.assertIn("\\usepackage{booktabs}", out_tex)
+                self.assertIn("\\begin{theorem}[Main Result]\\label{thm:main}", out_tex)
+                self.assertIn("Every minimizer satisfies $\\|u\\| \\le 1$.", out_tex)
+                self.assertIn("\\input{sections/proofs}", out_tex)
+
+            # Official (non-fallback) Springer & SIAM emit official publisher documentclasses
+            conv_sn = convert_journal_format(main_dag_tex, "springer", project_dir=pdir, prefer_compilable=False)
+            self.assertIn("{sn-jnl}", str(conv_sn["converted_tex"]))
+            conv_si = convert_journal_format(main_dag_tex, "siam", project_dir=pdir, prefer_compilable=False)
+            self.assertIn("{siamart220329}", str(conv_si["converted_tex"]))
+
+            # Apply amsart conversion via HTTP -> creates snapshot, writes file, and compiles cleanly!
+            code, app_conv = invoke(
+                "POST",
+                "/api/projects/p_dag/journal/convert",
+                {"file": "main.tex", "target_format": "amsart", "apply": True},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(app_conv["applied"])
+            self.assertIn("\\documentclass[11pt,reqno]{amsart}", (pdir / "main.tex").read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(ctx.store.list_snapshots("p_dag")), 1)
+            comp_ams = compile_tex(
+                (pdir / "main.tex").read_text(encoding="utf-8"),
+                pdir,
+                ctx.build_root,
+                "main.tex",
+                "auto",
+                True,
+                "src",
+                ctx.pdfrender_bin,
+            )
+            self.assertTrue(comp_ams["has_pdf"], f"Converted amsart failed to compile: {comp_ams}")
+
+            # ---------- 4. tikz-cd Auto-Package Detection & Vision OCR tikz Mode ----------
+            cd_tex = "\\documentclass{article}\n\\begin{document}\n\\begin{tikzcd}\nA \\arrow[r, \"f\"] & B\n\\end{tikzcd}\n\\end{document}\n"
+            pkg_ana = analyze_packages(parse_latex(cd_tex))
+            self.assertIn("tikz-cd", [m.package for m in pkg_ana.missing])
+
+            dummy_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            captured_ocr_payloads: list = []
+
+            def fake_post_json(url, payload, headers):
+                captured_ocr_payloads.append(payload)
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "\\begin{tikzcd}\nA \\arrow[r, \"f\"] & B\n\\end{tikzcd}"
+                            }
+                        }
+                    ]
+                }
+
+            cli_vis = LLMClient(LLMConfig(provider="openai", api_key="sk-test-v07", model="gpt-4o-mini"))
+            with mock.patch.object(cli_vis, "_http_post_json", side_effect=fake_post_json):
+                tikz_ocr = cli_vis.vision_ocr(dummy_png, mode="tikz")
+            self.assertEqual(tikz_ocr["page_count"], 1)
+            self.assertIn("\\begin{tikzcd}", str(tikz_ocr["latex"]))
+            self.assertIn("tikzcd", json.dumps(captured_ocr_payloads))
+
+            # ---------- 5. Cross-Project Local & Cloud (hachimitex-workspace) File Import ----------
+            src_local = tmp_path / "source_paper"
+            src_local.mkdir()
+            (src_local / "main.tex").write_text("\\documentclass{article}\n\\begin{document}Source\\end{document}\n", encoding="utf-8")
+            (src_local / "my_macros.sty").write_text("\\ProvidesPackage{my_macros}\n\\newcommand{\\myop}{\\operatorname{Op}}\n", encoding="utf-8")
+            (src_local / "refs.bib").write_text(
+                "@article{evans2010pde,\n"
+                "  title = {Partial Differential Equations},\n"
+                "  author = {Lawrence C. Evans},\n"
+                "  journal = {AMS Graduate Studies},\n"
+                "  year = {2010},\n"
+                "  doi = {10.1090/gsm/019}\n"
+                "}\n"
+                "@article{brezis2011fa,\n"
+                "  title = {Functional Analysis, Sobolev Spaces and Partial Differential Equations},\n"
+                "  author = {Haim Brezis},\n"
+                "  journal = {Springer},\n"
+                "  year = {2011}\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ctx.store.register_project("p_src", "Source Paper", src_local, "main.tex", "blank")
+
+            # Seed target with 1 existing ref matching evans2010pde
+            (pdir / "refs.bib").write_text(
+                "@article{evans2010pde,\n"
+                "  title = {Partial Differential Equations},\n"
+                "  author = {Lawrence C. Evans},\n"
+                "  year = {2010},\n"
+                "  doi = {10.1090/gsm/019}\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # 5a. Local import: .bib smart merge (1 added, 1 dedup skipped) + .sty copy + colliding main.tex auto-rename
+            code, src_list = invoke("GET", "/api/projects/p_dag/import-sources?cloud=0")
+            self.assertEqual(code, 200)
+            self.assertTrue(any(s["source_id"] == "p_src" for s in src_list["sources"]))
+
+            code, flist = invoke("POST", "/api/projects/p_dag/import-sources/files", {"source_kind": "local", "source_id": "p_src"})
+            self.assertEqual(code, 200)
+            self.assertIn("refs.bib", [f["path"] for f in flist["files"]])
+
+            code, imp_res = invoke(
+                "POST",
+                "/api/projects/p_dag/import-from-source",
+                {
+                    "source_kind": "local",
+                    "source_id": "p_src",
+                    "file_paths": ["refs.bib", "my_macros.sty", "main.tex"],
+                    "bib_mode": "merge",
+                    "target_bib": "refs.bib",
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(imp_res["total_bib_added"], 1)
+            self.assertEqual(imp_res["total_bib_skipped"], 1)
+            self.assertTrue((pdir / "my_macros.sty").is_file())
+            self.assertTrue((pdir / "main_imported.tex").is_file())
+            # Target main.tex must NOT be overwritten!
+            self.assertIn("\\documentclass[11pt,reqno]{amsart}", (pdir / "main.tex").read_text(encoding="utf-8"))
+
+            # 5b. Cloud hachimitex-workspace import (mocked GitHub API, ZERO /user/repos GET calls!)
+            ctx.store.save_github_session("gho_test_token_v07", {"login": "alice", "name": "Alice"}, auth_method="token")
+            cloud_bib = (
+                "@article{tao2006disp,\n"
+                "  title = {Nonlinear Dispersive Equations},\n"
+                "  author = {Terence Tao},\n"
+                "  year = {2006}\n"
+                "}\n"
+                "@article{brezis2011fa,\n"
+                "  title = {Functional Analysis, Sobolev Spaces and Partial Differential Equations},\n"
+                "  author = {Haim Brezis},\n"
+                "  year = {2011}\n"
+                "}\n"
+            )
+            cloud_sty = "\\ProvidesPackage{cloud_theme}\n\\newcommand{\\C}{\\mathbb{C}}\n"
+            api_calls: list = []
+
+            def fake_gh_http(url, method="GET", headers=None, json_body=None, form_body=None, timeout=18):
+                api_calls.append((method, url))
+                if url.endswith("/repos/alice/hachimitex-workspace"):
+                    return 200, {
+                        "name": "hachimitex-workspace",
+                        "full_name": "alice/hachimitex-workspace",
+                        "owner": {"login": "alice"},
+                        "private": True,
+                        "default_branch": "main",
+                        "clone_url": "https://github.com/alice/hachimitex-workspace.git",
+                        "html_url": "https://github.com/alice/hachimitex-workspace",
+                    }
+                if "/git/trees/main" in url:
+                    return 200, {
+                        "tree": [
+                            {"path": "cloud-paper-1/main.tex", "type": "blob", "size": 200},
+                            {"path": "cloud-paper-1/shared.bib", "type": "blob", "size": len(cloud_bib)},
+                            {"path": "cloud-paper-1/cloud_theme.sty", "type": "blob", "size": len(cloud_sty)},
+                            {"path": "cloud-paper-1/main.aux", "type": "blob", "size": 90},
+                        ]
+                    }
+                if "/contents/cloud-paper-1/shared.bib" in url:
+                    return 200, {"encoding": "base64", "content": base64.b64encode(cloud_bib.encode("utf-8")).decode("ascii")}
+                if "/contents/cloud-paper-1/cloud_theme.sty" in url:
+                    return 200, {"encoding": "base64", "content": base64.b64encode(cloud_sty.encode("utf-8")).decode("ascii")}
+                return 404, {"message": "Not Found"}
+
+            with mock.patch.object(gh_mod, "_http_json", side_effect=fake_gh_http):
+                code, srcs_all = invoke("GET", "/api/projects/p_dag/import-sources?cloud=1")
+                self.assertEqual(code, 200)
+                self.assertTrue(srcs_all["cloud_logged_in"])
+                cloud_srcs = [s for s in srcs_all["sources"] if s["source_kind"] == "workspace_cloud"]
+                self.assertEqual(len(cloud_srcs), 1)
+                self.assertEqual(cloud_srcs[0]["source_id"], "cloud-paper-1")
+
+                code, cfiles = invoke(
+                    "POST",
+                    "/api/projects/p_dag/import-sources/files",
+                    {"source_kind": "workspace_cloud", "source_id": "cloud-paper-1"},
+                )
+                self.assertEqual(code, 200)
+                cpaths = [f["path"] for f in cfiles["files"]]
+                self.assertIn("shared.bib", cpaths)
+                self.assertIn("cloud_theme.sty", cpaths)
+                self.assertNotIn("main.aux", cpaths)
+
+                code, cimp = invoke(
+                    "POST",
+                    "/api/projects/p_dag/import-from-source",
+                    {
+                        "source_kind": "workspace_cloud",
+                        "source_id": "cloud-paper-1",
+                        "file_paths": ["shared.bib", "cloud_theme.sty"],
+                        "bib_mode": "merge",
+                        "target_bib": "refs.bib",
+                    },
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(cimp["total_bib_added"], 1)  # tao2006disp added
+                self.assertEqual(cimp["total_bib_skipped"], 1)  # brezis2011fa deduplicated!
+                self.assertTrue((pdir / "cloud_theme.sty").is_file())
+                bib_final = (pdir / "refs.bib").read_text(encoding="utf-8")
+                self.assertIn("tao2006disp", bib_final)
+                self.assertIn("brezis2011fa", bib_final)
+                self.assertIn("evans2010pde", bib_final)
+
+            # Privacy guardrail: NEVER scan /user/repos!
+            self.assertFalse(any(m == "GET" and "/user/repos" in u for m, u in api_calls))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

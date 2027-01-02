@@ -45,6 +45,7 @@ PACKAGE_SPECS: Dict[str, PackageSpec] = {
     "algpseudocode": PackageSpec("algpseudocode", "", order=54, description="伪代码 algorithmic 环境"),
     "listings": PackageSpec("listings", "", order=56, description="源代码高亮环境"),
     "tikz": PackageSpec("tikz", "", order=60, description="矢量绘图 TikZ"),
+    "tikz-cd": PackageSpec("tikz-cd", "", order=61, description="交换图宏包 tikz-cd"),
     "pgfplots": PackageSpec("pgfplots", "", order=62, description="数据图表 PGFPlots"),
     "natbib": PackageSpec("natbib", "", order=65, description="作者-年份引用 \\citep/\\citet"),
     "hyperref": PackageSpec("hyperref", "", order=80, description="超链接与 PDF 书签"),
@@ -197,6 +198,7 @@ ENV_TO_PACKAGE: Dict[str, str] = {
     "lstlisting": "listings",
     # tikz / pgfplots
     "tikzpicture": "tikz",
+    "tikzcd": "tikz-cd",
     "axis": "pgfplots",
 }
 
@@ -217,6 +219,7 @@ PACKAGE_IMPLIES: Dict[str, Set[str]] = {
     "mathtools": {"amsmath"},
     "amssymb": {"amsfonts"},
     "tikz": {"xcolor", "graphicx"},
+    "tikz-cd": {"tikz", "xcolor", "graphicx"},
     "pgfplots": {"tikz", "xcolor", "graphicx"},
     "hyperref": {"url"},
     "subcaption": {"caption"},

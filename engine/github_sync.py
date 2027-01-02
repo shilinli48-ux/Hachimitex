@@ -699,6 +699,116 @@ class GitHubClient:
                 extracted += 1
         return extracted
 
+    def list_workspace_paper_files(
+        self,
+        owner: str,
+        repo_name: str = WORKSPACE_REPO_NAME,
+        branch: str = "main",
+        folder: str = "",
+    ) -> List[Dict[str, object]]:
+        """List importable files inside a single paper folder of `<owner>/hachimitex-workspace`."""
+        clean_folder = (folder or "").strip().strip("/")
+        if not clean_folder:
+            raise ValueError("缺少云端论文目录名")
+        ref = (branch or "main").strip()
+        tree_url = (
+            f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo_name)}"
+            f"/git/trees/{urllib.parse.quote(ref)}?recursive=1"
+        )
+        status, data = _http_json(tree_url, headers=self._headers(), timeout=18)
+        if status == 401:
+            raise ValueError("GitHub 登录凭据已过期，请重新登录")
+        if status in (404, 409):
+            return []
+        if status >= 400:
+            raise ValueError(f"读取云端论文文件列表失败：{data.get('message') or status}")
+
+        prefix = f"{clean_folder}/"
+        ignore_exts = {
+            ".aux", ".log", ".out", ".toc", ".nav", ".snm", ".bbl", ".blg",
+            ".fls", ".fdb_latexmk", ".gz", ".synctex", ".xdv", ".dvi", ".lof", ".lot",
+        }
+        tree_items = data.get("tree") if isinstance(data.get("tree"), list) else []
+        out: List[Dict[str, object]] = []
+        for it in tree_items:
+            if not isinstance(it, dict) or it.get("type") != "blob":
+                continue
+            full_path = str(it.get("path") or "")
+            if not full_path.startswith(prefix):
+                continue
+            rel = full_path[len(prefix) :]
+            if not rel:
+                continue
+            parts = Path(rel).parts
+            if any(part.startswith(".") or part == "_build" for part in parts):
+                continue
+            ext = Path(rel).suffix.lower()
+            if ext in ignore_exts:
+                continue
+            if ext == ".bib":
+                kind = "bib"
+            elif ext == ".tex":
+                kind = "tex"
+            elif ext in {".cls", ".sty", ".bst", ".def", ".cfg"}:
+                kind = "style"
+            elif ext in {".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg", ".webp"}:
+                kind = "image"
+            else:
+                kind = "other"
+            out.append(
+                {
+                    "path": rel,
+                    "name": Path(rel).name,
+                    "ext": ext,
+                    "size": int(it.get("size") or 0),
+                    "kind": kind,
+                }
+            )
+        # Prioritize .bib, style files, .tex, figures
+        rank = {"bib": 0, "style": 1, "tex": 2, "image": 3, "other": 4}
+        out.sort(key=lambda x: (rank.get(str(x["kind"]), 9), str(x["path"]).lower()))
+        return out
+
+    def download_repo_file_bytes(
+        self,
+        owner: str,
+        repo_name: str,
+        branch: str,
+        repo_path: str,
+        timeout: int = 30,
+    ) -> bytes:
+        """Download a single file's raw bytes from a GitHub repo via Contents API (with Git Blob fallback)."""
+        clean_path = (repo_path or "").strip().lstrip("/")
+        if not clean_path or ".." in Path(clean_path).parts:
+            raise ValueError("非法云端文件路径")
+        quoted_path = "/".join(urllib.parse.quote(seg, safe="") for seg in clean_path.split("/"))
+        ref = (branch or "main").strip()
+        url = (
+            f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo_name)}"
+            f"/contents/{quoted_path}?ref={urllib.parse.quote(ref)}"
+        )
+        status, data = _http_json(url, headers=self._headers(), timeout=timeout)
+        if status == 401:
+            raise ValueError("GitHub 登录凭据已过期，请重新登录")
+        if status == 404:
+            raise ValueError(f"云端未找到文件：{clean_path}")
+        if status >= 400:
+            raise ValueError(f"下载云端文件失败：{data.get('message') or f'HTTP {status}'}")
+
+        if isinstance(data.get("content"), str) and str(data.get("encoding") or "base64").lower() == "base64":
+            return base64.b64decode(data["content"])
+
+        sha = str(data.get("sha") or "").strip()
+        if sha:
+            blob_url = (
+                f"{self.api_base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo_name)}"
+                f"/git/blobs/{urllib.parse.quote(sha)}"
+            )
+            bs, bdata = _http_json(blob_url, headers=self._headers(), timeout=timeout)
+            if bs == 200 and isinstance(bdata.get("content"), str):
+                return base64.b64decode(bdata["content"])
+        raise ValueError(f"无法读取云端文件内容：{clean_path}")
+
     def _set_topics_best_effort(self, owner: str, name: str, extra_topics: Optional[List[str]] = None) -> None:
         if not owner or not name:
             return
