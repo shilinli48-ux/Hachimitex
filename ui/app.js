@@ -83,7 +83,7 @@ const state = {
   acState: { open: false, items: [], activeIdx: 0, replaceStart: 0, replaceEnd: 0, kind: "" },
   editorPrefs: { fontSize: 13, tabSize: 2, syntaxHighlight: true, autocomplete: true, mathSnippets: true },
   activeHelpTab: "guide",
-  appVersion: "0.7.0",
+  appVersion: "0.8.0",
   updateInfo: null,
   checkingUpdate: false,
   applyingUpdate: false,
@@ -145,7 +145,7 @@ async function init() {
     applyLayoutMode("split-lr", { silent: true });
   }
   const status = await api("GET", "/api/status");
-  state.appVersion = status.version || "0.7.0";
+  state.appVersion = status.version || "0.8.0";
   if ($("settingsVersionText")) $("settingsVersionText").textContent = `v${state.appVersion}`;
   if ($("updateCurrentVer")) $("updateCurrentVer").textContent = `v${state.appVersion}`;
   state.settings = status.settings;
@@ -765,6 +765,10 @@ async function selectProject(projectId) {
   }
   if (window.HachimitexCollab && typeof window.HachimitexCollab.onProjectChanged === "function") {
     window.HachimitexCollab.onProjectChanged();
+  }
+
+  if (window.HachimitexAgent && typeof window.HachimitexAgent.onProjectChanged === "function") {
+    window.HachimitexAgent.onProjectChanged(projectId);
   }
 
   // Optional auto-pull when switching/opening a Git-bound project with a clean working tree
@@ -6361,7 +6365,7 @@ function renderUpdateModal(errorMsg = "") {
   const btnRelaunch = $("btnRelaunchAfterUpdate");
   if (!curEl || !latEl || !badgeEl || !msgEl) return;
 
-  curEl.textContent = `v${state.appVersion || "0.7.0"}`;
+  curEl.textContent = `v${state.appVersion || "0.8.0"}`;
   if (btnCheck) btnCheck.disabled = state.checkingUpdate || state.applyingUpdate;
 
   if (state.checkingUpdate) {
@@ -6562,6 +6566,7 @@ window.HachimitexApp = {
   renderBuildResults,
   renderPdfPane,
   broadcastPdfState,
+  applySettingsToUI,
   refreshGitHubRepos,
   refreshGitStatus,
   refreshGitHubStatus,

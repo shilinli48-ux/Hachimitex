@@ -201,6 +201,13 @@ class WorkspaceStore:
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS project_ai_chats (
+                    project_id TEXT PRIMARY KEY,
+                    messages_json TEXT NOT NULL DEFAULT '[]',
+                    history_json TEXT NOT NULL DEFAULT '[]',
+                    usage_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at REAL NOT NULL DEFAULT 0
+                );
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(project_comments)").fetchall()}
@@ -669,6 +676,7 @@ class WorkspaceStore:
             conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
             conn.execute("DELETE FROM snapshots WHERE project_id = ?", (project_id,))
             conn.execute("DELETE FROM project_comments WHERE project_id = ?", (project_id,))
+            conn.execute("DELETE FROM project_ai_chats WHERE project_id = ?", (project_id,))
             conn.commit()
         files_deleted = False
         if delete_files and is_managed and pdir.exists():
@@ -2582,3 +2590,83 @@ class WorkspaceStore:
             "target_bib": chosen_bib,
             "message": "；".join(summary_parts) or "导入完成",
         }
+
+    # ---------- Per-Project Persisted AI Chat History ----------
+    def get_ai_chat(self, project_id: str) -> Dict[str, object]:
+        pid = (project_id or "").strip()
+        if not pid:
+            return {"ok": True, "messages": [], "history": [], "usage": {"prompt": 0, "completion": 0, "total": 0}}
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT messages_json, history_json, usage_json, updated_at FROM project_ai_chats WHERE project_id = ?",
+                (pid,),
+            ).fetchone()
+        if not row:
+            return {"ok": True, "messages": [], "history": [], "usage": {"prompt": 0, "completion": 0, "total": 0}}
+        try:
+            msgs = json.loads(row["messages_json"]) if row["messages_json"] else []
+        except Exception:
+            msgs = []
+        try:
+            hist = json.loads(row["history_json"]) if row["history_json"] else []
+        except Exception:
+            hist = []
+        try:
+            usage = json.loads(row["usage_json"]) if row["usage_json"] else {}
+        except Exception:
+            usage = {}
+        return {
+            "ok": True,
+            "messages": msgs if isinstance(msgs, list) else [],
+            "history": hist if isinstance(hist, list) else [],
+            "usage": usage if isinstance(usage, dict) else {},
+            "updated_at": float(row["updated_at"] or 0),
+        }
+
+    def save_ai_chat(
+        self,
+        project_id: str,
+        messages: List[Dict[str, object]],
+        history: List[Dict[str, object]],
+        usage: Optional[Dict[str, object]] = None,
+    ) -> Dict[str, object]:
+        pid = (project_id or "").strip()
+        if not pid:
+            raise ValueError("缺少项目 ID")
+        # Keep SQLite lean: cap at 40 messages and omit large base64 image blobs
+        clean_msgs: List[Dict[str, object]] = []
+        for m in (messages or [])[-40:]:
+            if not isinstance(m, dict):
+                continue
+            item = dict(m)
+            item["streaming"] = False
+            if isinstance(item.get("images"), list):
+                item["images"] = []  # avoid bloating SQLite with MBs of base64 screenshots
+            clean_msgs.append(item)
+        clean_hist = [h for h in (history or [])[-40:] if isinstance(h, dict)]
+        clean_usage = usage if isinstance(usage, dict) else {}
+        now = time.time()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO project_ai_chats
+                (project_id, messages_json, history_json, usage_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    json.dumps(clean_msgs, ensure_ascii=False),
+                    json.dumps(clean_hist, ensure_ascii=False),
+                    json.dumps(clean_usage, ensure_ascii=False),
+                    now,
+                ),
+            )
+            conn.commit()
+        return {"ok": True, "count": len(clean_msgs), "updated_at": now}
+
+    def clear_ai_chat(self, project_id: str) -> Dict[str, object]:
+        pid = (project_id or "").strip()
+        with self._conn() as conn:
+            conn.execute("DELETE FROM project_ai_chats WHERE project_id = ?", (pid,))
+            conn.commit()
+        return {"ok": True}

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.7.0)"
+        description: "Release tag (e.g. v0.8.0)"
         required: true
-        default: "v0.7.0"
+        default: "v0.8.0"
 
 permissions:
   contents: write
@@ -204,14 +204,16 @@ jobs:
         run: |
           ls -lh all_assets/
           cat << 'EOF' > release_notes.md
-          ### v0.7.0 更新内容
+          ### v0.8.0 更新内容（AI 科研助手全面升级）
 
-          - **跨文件定理依赖图（零 Token 本地分析）**：在「数学工作台 → 定理依赖图」自动解析全论文 `theorem` / `lemma` / `proposition` / `definition` 与对应 `proof` 的引用关系，分层可视化依赖链，自动标红循环依赖与未引用孤立引理，单击高亮上下游、双击直达源码。
-          - **数学模式 Tab 极速短语**：仅在 `$...$` / `\[...\]` / `equation` / `align` 等数学模式内生效，内置 `//`、`bbR`、`sum`、`int`、`ip`、`pdv` 等 26 条高频短语，按 `Tab` 秒展开并支持在 `$1 → $2` 占位符间连续跳转，可在工作台与设置中自由增删或开关。
-          - **交换图 (`tikz-cd`) 可视化网格绘制 & 识图 `tikz` 模式**：支持 2×2 ~ 5×5 网格、交换方块 / 短正合列 / 拉回 / 三角预设、点击连线与多种箭头样式（实线 / 虚线 / 单射 / 满射 / 等号 / 弯箭 / 对侧标签），自动补齐 `\usepackage{tikz-cd}`；截图识别新增「交换图 / TikZ」模式。
-          - **Beamer 单帧极速预览**：在 `\documentclass{beamer}` 文档中格式栏自动浮现单帧预览按钮，仅编译光标所在的 `\begin{frame}...\end{frame}` 并保留完整导言区与当前章节导航，毫秒级验证单页排版。
-          - **期刊模板一键无损改投**：支持在 `amsart` / `elsarticle` / `Springer (sn-jnl)` / `SIAM (siamart220329)` / `IEEEtran` / `article` 间一键改投，仅重写类声明与封面元数据，100% 原样保留正文、定理、公式与自定义宏；先看红绿 Diff 再应用，应用前自动保存安全快照。
-          - **跨项目 / 云端空间导入文件**：左侧「项目文件」标题栏新增导入入口，支持统一浏览其他本地项目与专属云端空间 `hachimitex-workspace` 内的论文并勾选导入 `.bib` / `.sty` / `.cls` / `.tex` / 插图；导入 `.bib` 默认智能去重合并到本项目文献库，同名 `main.tex` 自动重命名不覆盖。
+          - **整节直接替换协议 & 彻底消除补丁卡住**：新增 `section="..."` 整节替换补丁（无需回显旧章节原文，省一半输出 Token、零匹配失败），`@本节` 上限提至 24,000 字符、`@全文` 提至 45,000 字符；流式结束若遇截断将保留已生成代码并支持一键复制，不再卡在「正在生成代码修改补丁」。
+          - **推理模型全面兼容 & 实时思考流**：修复 OpenAI `o1`/`o3`/`o4-mini` 传 `temperature` 报错，为 DeepSeek / 硅基流动 / Claude / Gemini 统一启用 **8192 输出上限**；支持实时折叠展示 `deepseek-reasoner` 与 Gemini 的深度思考过程。
+          - **自动感知自定义宏**：重写证明、公式或行内改写（`⌘I`）时，自动提取导言区与 `.sty` 文件中的 `\newcommand` / `\DeclareMathOperator` / `\newtheorem` 清单，保证 AI 沿用全论文已有记号。
+          - **按项目隔离并持久化 AI 对话**：每篇论文独立保存聊天记录与 Token 统计，切换项目自动切换对话、重启不丢失、绝不串上下文。
+          - **零抖动流式渲染**：流式输出改为按帧（`requestAnimationFrame`）仅增量刷新当前气泡，彻底消除长回复卡顿，生成期间可自由滚动和复制历史消息。
+          - **多文件长论文支持（`+@文件` & 子文件自动修报错）**：AI 抽屉支持按需附加项目里的其他 `.tex` / `.sty` / `.bib` 子文件；`自动修报错` 可解析 TeX 日志真实路径，直接定位并修复 `\input` 子文件里的编译报错。
+          - **模型速切、重新生成、补丁定位与流式 `⌘I`**：点击抽屉底部模型名称一键切换已配置的服务商/模型；支持一键「重新生成」与 Diff 卡片「定位」原源码行；`⌘I` 行内改写升级为流式实时显示进度。
+          - **新增「审稿回复 / 模拟审稿」模式**：AI 抽屉新增「审稿回复」模式，自动挂载全论文定理与章节索引，支持粘贴审稿意见生成英文 Rebuttal 与论文修改补丁，或以数学期刊审稿人视角逐条挑刺。
           EOF
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

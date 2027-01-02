@@ -476,6 +476,13 @@ class LLMClient:
         return k.replace("\r", "").replace("\n", "").strip()
 
     @staticmethod
+    def _is_openai_reasoning_model(model: str) -> bool:
+        m = (model or "").strip().lower()
+        if "/" in m:
+            m = m.rsplit("/", 1)[-1]
+        return bool(re.match(r"^o[134](?:$|[-.])", m))
+
+    @staticmethod
     def _detect_key_mismatch_hint(provider: str, key: str) -> Optional[str]:
         if not key:
             return None
@@ -507,14 +514,18 @@ class LLMClient:
             if provider == "openrouter":
                 headers["HTTP-Referer"] = "https://hachimitex.pages.dev"
                 headers["X-Title"] = "Hachimitex"
-            payload = {
-                "model": self.config.effective_model(),
-                "temperature": self.config.temperature,
+            eff_model = self.config.effective_model()
+            payload: Dict[str, object] = {
+                "model": eff_model,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
             }
+            if not self._is_openai_reasoning_model(eff_model):
+                payload["temperature"] = self.config.temperature
+            if provider in {"deepseek", "siliconflow"}:
+                payload["max_tokens"] = 8192
             resp = self._http_post_json(url, payload, headers)
             choices = resp.get("choices")
             if not isinstance(choices, list) or not choices:
@@ -653,6 +664,7 @@ class LLMClient:
         prompt_est = estimate_tokens(system_prompt) + sum(estimate_tokens(m["content"]) for m in clean_msgs) + len(norm_images) * 280
         prompt_tokens = 0
         completion_tokens = 0
+        hit_length_limit = False
         collected: List[str] = []
         mode_tag = f"{provider}:{self.config.effective_model()}"
 
@@ -678,22 +690,26 @@ class LLMClient:
                 else:
                     api_msgs.append({"role": m["role"], "content": m["content"]})
 
+            eff_model = self.config.effective_model()
             payload: Dict[str, object] = {
-                "model": self.config.effective_model(),
-                "temperature": self.config.temperature,
+                "model": eff_model,
                 "messages": api_msgs,
                 "stream": True,
             }
+            if not self._is_openai_reasoning_model(eff_model):
+                payload["temperature"] = self.config.temperature
+            if provider in {"deepseek", "siliconflow"}:
+                payload["max_tokens"] = 8192
             if provider in {"openai", "deepseek", "siliconflow", "openrouter"}:
                 payload["stream_options"] = {"include_usage": True}
 
             def _iter_openai(pl: Dict[str, object]) -> Iterator[str]:
                 return self._http_post_sse_lines(url, pl, headers)
 
-            try:
-                line_iter = _iter_openai(payload)
+            def _consume_openai_stream(pl: Dict[str, object]) -> Iterator[Tuple[str, object]]:
+                nonlocal prompt_tokens, completion_tokens, hit_length_limit
                 in_think = False
-                for raw_data in line_iter:
+                for raw_data in _iter_openai(pl):
                     try:
                         evt = json.loads(raw_data)
                     except json.JSONDecodeError:
@@ -704,42 +720,56 @@ class LLMClient:
                         completion_tokens = int(u.get("completion_tokens") or completion_tokens)
                     choices = evt.get("choices")
                     if isinstance(choices, list) and choices:
+                        fr = str(choices[0].get("finish_reason") or "").lower() if isinstance(choices[0], dict) else ""
+                        if fr == "length":
+                            hit_length_limit = True
                         delta = choices[0].get("delta") if isinstance(choices[0], dict) else {}
+                        # Stream native reasoning_content (DeepSeek-R1 / SiliconFlow / OpenRouter)
+                        rc = str((delta or {}).get("reasoning_content") or "")
+                        if rc:
+                            yield ("reasoning", rc)
                         piece = str((delta or {}).get("content") or "")
                         if piece:
-                            # Strip <think> blocks cleanly if model emits reasoning tags inline (single- or multi-chunk)
+                            # Route inline <think>...</think> blocks into reasoning stream cleanly
                             if "<think>" in piece:
                                 before, _, after = piece.partition("<think>")
+                                if before:
+                                    collected.append(before)
+                                    yield ("delta", before)
                                 if "</think>" in after:
-                                    piece = before + after.split("</think>", 1)[1]
+                                    thk, _, rest = after.partition("</think>")
+                                    if thk:
+                                        yield ("reasoning", thk)
+                                    if rest:
+                                        collected.append(rest)
+                                        yield ("delta", rest)
                                 else:
                                     in_think = True
-                                    piece = before
+                                    if after:
+                                        yield ("reasoning", after)
                             elif in_think:
                                 if "</think>" in piece:
+                                    thk, _, rest = piece.partition("</think>")
                                     in_think = False
-                                    piece = piece.split("</think>", 1)[1]
+                                    if thk:
+                                        yield ("reasoning", thk)
+                                    if rest:
+                                        collected.append(rest)
+                                        yield ("delta", rest)
                                 else:
-                                    piece = ""
-                            if piece:
+                                    yield ("reasoning", piece)
+                            else:
                                 collected.append(piece)
                                 yield ("delta", piece)
+
+            try:
+                yield from _consume_openai_stream(payload)
             except RuntimeError as exc:
-                # Some custom / older OpenAI-compatible gateways reject stream_options -> retry cleanly without it
-                if "stream_options" in payload and "HTTP 400" in str(exc) and not collected:
+                # Some custom / older OpenAI-compatible gateways reject stream_options or max_tokens -> retry cleanly
+                if ("stream_options" in payload or "max_tokens" in payload) and "HTTP 400" in str(exc) and not collected:
                     payload.pop("stream_options", None)
-                    for raw_data in _iter_openai(payload):
-                        try:
-                            evt = json.loads(raw_data)
-                        except json.JSONDecodeError:
-                            continue
-                        choices = evt.get("choices")
-                        if isinstance(choices, list) and choices:
-                            delta = choices[0].get("delta") if isinstance(choices[0], dict) else {}
-                            piece = str((delta or {}).get("content") or "")
-                            if piece:
-                                collected.append(piece)
-                                yield ("delta", piece)
+                    payload.pop("max_tokens", None)
+                    yield from _consume_openai_stream(payload)
                 else:
                     raise
 
@@ -759,7 +789,7 @@ class LLMClient:
             payload = {
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": contents,
-                "generationConfig": {"temperature": self.config.temperature},
+                "generationConfig": {"temperature": self.config.temperature, "maxOutputTokens": 8192},
             }
             for raw_data in self._http_post_sse_lines(url, payload, headers):
                 try:
@@ -772,12 +802,18 @@ class LLMClient:
                     completion_tokens = int(um.get("candidatesTokenCount") or completion_tokens)
                 cands = evt.get("candidates")
                 if isinstance(cands, list) and cands:
+                    gfr = str(cands[0].get("finishReason") or "").upper() if isinstance(cands[0], dict) else ""
+                    if gfr == "MAX_TOKENS":
+                        hit_length_limit = True
                     cobj = cands[0].get("content") if isinstance(cands[0], dict) else {}
                     for p in (cobj.get("parts") if isinstance(cobj, dict) else []) or []:
-                        if isinstance(p, dict) and p.get("text") and not p.get("thought"):
-                            piece = str(p["text"])
-                            collected.append(piece)
-                            yield ("delta", piece)
+                        if isinstance(p, dict) and p.get("text"):
+                            if p.get("thought"):
+                                yield ("reasoning", str(p["text"]))
+                            else:
+                                piece = str(p["text"])
+                                collected.append(piece)
+                                yield ("delta", piece)
 
         elif protocol == "claude":
             url = f"{self.config.effective_base_url()}/messages"
@@ -798,7 +834,7 @@ class LLMClient:
                     c_msgs.append({"role": m["role"], "content": m["content"]})
             payload = {
                 "model": self.config.effective_model(),
-                "max_tokens": 4096,
+                "max_tokens": 8192,
                 "temperature": self.config.temperature,
                 "system": system_prompt,
                 "messages": c_msgs,
@@ -821,6 +857,9 @@ class LLMClient:
                         collected.append(piece)
                         yield ("delta", piece)
                 elif etype == "message_delta":
+                    md = evt.get("delta") if isinstance(evt.get("delta"), dict) else {}
+                    if str(md.get("stop_reason") or "").lower() == "max_tokens":
+                        hit_length_limit = True
                     u = evt.get("usage")
                     if isinstance(u, dict):
                         completion_tokens = int(u.get("output_tokens") or completion_tokens)
@@ -838,6 +877,7 @@ class LLMClient:
                 "completion_tokens": c_tok,
                 "total_tokens": p_tok + c_tok,
                 "estimated": estimated,
+                "truncated": hit_length_limit,
                 "mode": mode_tag,
             },
         )

@@ -766,9 +766,10 @@
       <div class="ai-mode-bar">
         <div class="segmented" id="aiModeTabs" style="flex:1;">
           <button type="button" class="seg-btn active" data-aimode="chat" style="flex:1;">对话</button>
-          <button type="button" class="seg-btn" data-aimode="research" style="flex:1;" data-tip="先查真文献写入 .bib，防幻觉">文献调研</button>
+          <button type="button" class="seg-btn" data-aimode="research" style="flex:1;" data-tip="先查真文献写入 .bib，防幻觉">文献</button>
+          <button type="button" class="seg-btn" data-aimode="rebuttal" style="flex:1;" data-tip="审稿意见回复 / 模拟审稿挑刺">审稿回复</button>
         </div>
-        <button id="btnAiAutofixLoop" type="button" class="icon-btn icon-btn-sm" data-tip="自动修报错（最多 3 轮）" aria-label="自动修报错">
+        <button id="btnAiAutofixLoop" type="button" class="icon-btn icon-btn-sm" data-tip="自动修报错（支持子文件，最多 3 轮）" aria-label="自动修报错">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M10.2 3.2a3.2 3.2 0 0 0-3.8 4.4L3 11a1.3 1.3 0 0 0 1.8 1.8l3.4-3.4a3.2 3.2 0 0 0 4.4-3.8l-1.9 1.9-1.8-1.8 1.9-1.9Z"/>
           </svg>
@@ -780,6 +781,9 @@
       <div id="aiDropHint" class="ai-drop-hint hidden">松手附加截图转 LaTeX</div>
 
       <div id="aiComposerWrap" class="ai-composer-wrap">
+        <div id="aiSubfilePopover" class="ai-float-popover hidden" role="dialog" aria-label="选择附加子文件"></div>
+        <div id="aiModelPickerPopover" class="ai-float-popover ai-model-popover hidden" role="dialog" aria-label="快速切换模型"></div>
+
         <div class="ai-ctx-bar">
           <div class="ai-ctx-pills" id="aiCtxPills">
             <button type="button" class="ai-ctx-pill" data-ctx="selection" data-tip="选中代码">@选区</button>
@@ -787,10 +791,12 @@
             <button type="button" class="ai-ctx-pill" data-ctx="errors" data-tip="编译报错">@报错</button>
             <button type="button" class="ai-ctx-pill" data-ctx="bib" data-tip="项目文献">@文献</button>
             <button type="button" class="ai-ctx-pill" data-ctx="file" data-tip="当前全文">@全文</button>
+            <button type="button" id="btnAiPickSubfiles" class="ai-ctx-pill ai-ctx-subfile-btn hidden" data-tip="附加项目中的其他 .tex / .sty 子文件">+@文件</button>
           </div>
           <span id="aiCtxEstTokens" class="ai-ctx-est" data-tip="预估上下文 Token">~0 tok</span>
         </div>
 
+        <div id="aiExtraFilesStrip" class="ai-extra-files-strip hidden"></div>
         <div id="aiImgStrip" class="ai-img-strip hidden"></div>
 
         <div class="ai-input-box">
@@ -801,7 +807,7 @@
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.3" y="3" width="11.4" height="10" rx="1.6"/><circle cx="5.8" cy="6.2" r="1"/><path d="m2.5 11 3-3 2.5 2.5 2-2 3.5 3.5"/></svg>
               </button>
               <input id="aiImgFileInput" type="file" accept="image/*" multiple class="hidden" />
-              <span id="aiModelStatusChip" class="ai-model-chip">离线演示</span>
+              <button id="aiModelStatusChip" type="button" class="ai-model-chip ai-model-chip-btn" data-tip="点击快速切换模型">离线演示 ▾</button>
             </div>
             <button id="btnAiSend" type="button" class="icon-btn icon-btn-sm icon-btn-primary" data-tip="发送|Enter" aria-label="发送">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -1395,7 +1401,7 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.7.0</span></div>
+                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.8.0</span></div>
                 <div class="setting-sub">仅拉取约 150 KB 增量代码包，1 秒升级，无需重新下载完整安装包</div>
               </div>
               <button id="btnCheckUpdateFromSettings" type="button" class="btn btn-tinted">检查更新</button>
@@ -1523,7 +1529,7 @@
         <div class="update-ver-card">
           <div class="update-ver-col">
             <span class="update-ver-label">当前版本</span>
-            <strong id="updateCurrentVer" class="update-ver-num">v0.7.0</strong>
+            <strong id="updateCurrentVer" class="update-ver-num">v0.8.0</strong>
           </div>
           <span class="update-ver-arrow">→</span>
           <div class="update-ver-col">

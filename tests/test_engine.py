@@ -3549,6 +3549,336 @@ A & B & C \\
             # Privacy guardrail: NEVER scan /user/repos!
             self.assertFalse(any(m == "GET" and "/user/repos" in u for m, u in api_calls))
 
+    def test_32_agent_section_replace_and_truncation_recovery(self) -> None:
+        """Verify first-class section-level replacement patches (no old-section echo), long-section preservation, and unclosed-patch recovery."""
+        from engine.agent import (
+            apply_patch_to_text,
+            build_agent_context,
+            detect_unclosed_patch,
+            extract_current_section,
+            find_section_by_query,
+            list_document_sections,
+            parse_patches,
+        )
+
+        # 1. Long section (> 9000 chars, previously trimmed at 7500) is now preserved verbatim!
+        long_para = "Let $u_n \\in H^1(\\Omega)$ satisfy the energy estimate $\\|\\nabla u_n\\|_2 \\le C$.\n" * 130
+        doc = (
+            "\\documentclass{amsart}\n"
+            "\\begin{document}\n"
+            "\\section{Introduction}\n"
+            "\\label{sec:intro}\n"
+            "Old intro text.\n\n"
+            "\\section{Main Results}\n"
+            "\\label{sec:main}\n"
+            + long_para
+            + "\n\\section{Proofs}\n"
+            "Old proof text.\n"
+            "\\end{document}\n"
+        )
+        sec_cur = extract_current_section(doc, cursor_line=12)
+        self.assertEqual(sec_cur["title"], "Main Results")
+        self.assertFalse(sec_cur.get("trimmed"))
+        self.assertIn(long_para.strip()[:80], str(sec_cur["text"]))
+
+        # 2. Section directory & flexible query matching (by title, Chinese ordinal, English ordinal)
+        secs = list_document_sections(doc)
+        self.assertEqual([s["title"] for s in secs], ["Introduction", "Main Results", "Proofs"])
+        self.assertEqual(find_section_by_query(doc, "第2节")["title"], "Main Results")
+        self.assertEqual(find_section_by_query(doc, "Section 3")["title"], "Proofs")
+        self.assertEqual(find_section_by_query(doc, "introduction")["title"], "Introduction")
+
+        # 3. Document section outline is automatically included in agent context
+        ctx_text, _meta = build_agent_context(
+            project_dir=Path("."),
+            main_file="main.tex",
+            current_file="main.tex",
+            current_source=doc,
+            cursor_line=4,
+            selection="",
+            contexts=["section"],
+        )
+        self.assertIn("文档章节目录", ctx_text)
+        self.assertIn("\\section{Main Results}", ctx_text)
+        self.assertIn("\\section{Proofs}", ctx_text)
+
+        # 4. REPLACE_SECTION patch replaces an entire 10k-char section WITHOUT echoing the old text!
+        reply_with_sec_patch = (
+            "好的，已用你提供的新代码替换第 2 节。\n\n"
+            '<hachimitex_patch file="main.tex" section="第2节" reason="用新代码替换 Main Results 整节">\n'
+            "<<<REPLACE_SECTION\n"
+            "\\begin{theorem}\\label{thm:new}\n"
+            "New sharp bound holds.\n"
+            "\\end{theorem}\n"
+            ">>>END_SECTION\n"
+            "</hachimitex_patch>"
+        )
+        patches = parse_patches(reply_with_sec_patch, default_file="main.tex", source_by_file={"main.tex": doc}, cursor_line=4)
+        self.assertEqual(len(patches), 1)
+        p0 = patches[0]
+        self.assertEqual(p0["kind"], "replace_section")
+        self.assertEqual(p0["section"], "Main Results")
+        # Auto-preserved original \section{Main Results} + \label{sec:main} when model only wrote body!
+        self.assertIn("\\section{Main Results}\n\\label{sec:main}\n\\begin{theorem}\\label{thm:new}", str(p0["replace"]))
+
+        updated_doc, ok, _how = apply_patch_to_text(doc, str(p0["search"]), str(p0["replace"]))
+        self.assertTrue(ok)
+        self.assertIn("Old intro text.", updated_doc)
+        self.assertIn("New sharp bound holds.", updated_doc)
+        self.assertNotIn("satisfy the energy estimate", updated_doc)
+        self.assertIn("Old proof text.", updated_doc)
+
+        # 5. Unclosed / max_tokens-truncated patch is cleanly detected with partial code preserved!
+        truncated_reply = (
+            "正在替换第 3 节：\n"
+            '<hachimitex_patch file="main.tex" section="Proofs" reason="替换证明节">\n'
+            "<<<REPLACE_SECTION\n"
+            "\\section{Proofs}\n"
+            "\\begin{proof}\n"
+            "Step 1..."
+        )
+        unclosed = detect_unclosed_patch(truncated_reply)
+        self.assertIsNotNone(unclosed)
+        assert unclosed is not None
+        self.assertEqual(unclosed["section"], "Proofs")
+        self.assertIn("\\begin{proof}", str(unclosed["partial_code"]))
+
+    def test_33_v08_ai_upgrades_macros_reasoning_multifile_rebuttal_and_chat_persistence(self) -> None:
+        """Verify all 8 v0.8.0 AI upgrades: per-project chat persistence, reasoning models & thinking stream,
+        custom-macro auto-context, multi-file @subfiles & subfile autofix, rebuttal mode, and streaming inline edit.
+        """
+        import io
+        from unittest import mock
+
+        from engine.agent import (
+            _detect_error_target_file,
+            build_agent_context,
+            extract_project_custom_macros,
+            stream_agent_turn,
+            stream_autofix_loop,
+            stream_inline_edit,
+        )
+        from engine.llm import LLMClient, LLMConfig
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            h_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSocket:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSocket(req_head + raw_body)
+                h_cls(sock, ("127.0.0.1", 0), None)
+                head, _, payload = sock._out.getvalue().partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode().split()[1])
+                return status_code, payload.decode("utf-8", errors="replace")
+
+            # ---------- 1. Per-Project Persisted AI Chat History Isolation ----------
+            p_a = tmp_path / "proj_a"
+            p_b = tmp_path / "proj_b"
+            p_a.mkdir()
+            p_b.mkdir()
+            (p_a / "main.tex").write_text("\\documentclass{article}\n\\begin{document}A\\end{document}\n", encoding="utf-8")
+            (p_b / "main.tex").write_text("\\documentclass{article}\n\\begin{document}B\\end{document}\n", encoding="utf-8")
+            ctx.store.register_project("proj_a", "Paper A", p_a, "main.tex", "blank")
+            ctx.store.register_project("proj_b", "Paper B", p_b, "main.tex", "blank")
+
+            c, raw = invoke(
+                "PUT",
+                "/api/projects/proj_a/ai-chat",
+                {
+                    "messages": [{"role": "user", "content": "check Thm 1", "images": [{"dataUrl": "data:image/png;base64,HUGE"}]}],
+                    "history": [{"role": "user", "content": "check Thm 1"}],
+                    "usage": {"prompt": 100, "completion": 50, "total": 150},
+                },
+            )
+            self.assertEqual(c, 200)
+            c, raw_a = invoke("GET", "/api/projects/proj_a/ai-chat")
+            data_a = json.loads(raw_a)
+            self.assertEqual(len(data_a["messages"]), 1)
+            self.assertEqual(data_a["messages"][0]["images"], [])  # base64 stripped cleanly
+            self.assertEqual(data_a["usage"]["total"], 150)
+
+            c, raw_b = invoke("GET", "/api/projects/proj_b/ai-chat")
+            self.assertEqual(json.loads(raw_b)["messages"], [])  # Paper B completely isolated!
+
+            c, _ = invoke("POST", "/api/projects/proj_a/ai-chat/clear", {})
+            self.assertEqual(c, 200)
+            _, raw_a2 = invoke("GET", "/api/projects/proj_a/ai-chat")
+            self.assertEqual(json.loads(raw_a2)["messages"], [])
+
+            # ---------- 2. Reasoning Models (o4-mini no temperature, DeepSeek 8192 + reasoning_content, Gemini thought) ----------
+            captured_o4 = []
+            cli_o4 = LLMClient(LLMConfig(provider="openai", api_key="sk-test", model="o4-mini"))
+
+            def fake_o4_sse(url, payload, headers):
+                captured_o4.append(payload)
+                yield json.dumps({"choices": [{"delta": {"content": "QED"}}]})
+
+            with mock.patch.object(cli_o4, "_http_post_sse_lines", side_effect=fake_o4_sse):
+                evs_o4 = list(cli_o4.chat_messages_stream("sys", [{"role": "user", "content": "hi"}]))
+            self.assertNotIn("temperature", captured_o4[0])
+            self.assertTrue(any(k == "delta" and v == "QED" for k, v in evs_o4))
+
+            captured_ds = []
+            cli_ds = LLMClient(LLMConfig(provider="deepseek", api_key="sk-ds", model="deepseek-reasoner"))
+
+            def fake_ds_sse(url, payload, headers):
+                captured_ds.append(payload)
+                yield json.dumps({"choices": [{"delta": {"reasoning_content": "Step 1 check..."}}]})
+                yield json.dumps({"choices": [{"delta": {"content": "Answer ok"}, "finish_reason": "stop"}]})
+
+            with mock.patch.object(cli_ds, "_http_post_sse_lines", side_effect=fake_ds_sse):
+                evs_ds = list(cli_ds.chat_messages_stream("sys", [{"role": "user", "content": "prove"}]))
+            self.assertEqual(captured_ds[0].get("max_tokens"), 8192)
+            self.assertTrue(any(k == "reasoning" and "Step 1" in str(v) for k, v in evs_ds))
+            self.assertTrue(any(k == "delta" and "Answer ok" in str(v) for k, v in evs_ds))
+
+            # ---------- 3. Custom Macro Auto-Injection & Multi-File @Subfiles & Rebuttal Mode ----------
+            pdir = tmp_path / "multi_math"
+            (pdir / "sections").mkdir(parents=True)
+            (pdir / "custom_macros.sty").write_text(
+                "\\ProvidesPackage{custom_macros}\n"
+                "\\DeclareMathOperator{\\Tr}{Tr}\n",
+                encoding="utf-8",
+            )
+            main_tex = (
+                "\\documentclass{article}\n"
+                "\\usepackage{amsmath,amssymb,amsthm}\n"
+                "\\newcommand{\\R}{\\mathbb{R}}\n"
+                "\\newtheorem{theorem}{Theorem}\n"
+                "\\begin{document}\n"
+                "\\section{Introduction}\n"
+                "Let $x \\in \\R^d$.\n"
+                "\\begin{theorem}\\label{thm:alpha}\n"
+                "Uniform bound holds.\n"
+                "\\end{theorem}\n"
+                "\\input{sections/proofs}\n"
+                "\\end{document}\n"
+            )
+            proofs_bad_tex = (
+                "\\section{Proofs}\n"
+                "\\begin{proof}\n"
+                "By the broken command \\myUndefinedCmd we conclude.\n"
+                "\\end{proof}\n"
+            )
+            (pdir / "main.tex").write_text(main_tex, encoding="utf-8")
+            (pdir / "sections" / "proofs.tex").write_text(proofs_bad_tex, encoding="utf-8")
+            ctx.store.register_project("p_multi", "Multi Math", pdir, "main.tex", "blank")
+
+            macros_str = extract_project_custom_macros(pdir, "main.tex", "main.tex", main_tex)
+            self.assertIn("\\newcommand{\\R}{\\mathbb{R}}", macros_str)
+            self.assertIn("\\DeclareMathOperator{\\Tr}{Tr}", macros_str)
+
+            ctx_blk, _ = build_agent_context(
+                project_dir=pdir,
+                main_file="main.tex",
+                current_file="main.tex",
+                current_source=main_tex,
+                cursor_line=7,
+                selection="",
+                contexts=["section"],
+                extra_files=["sections/proofs.tex"],
+                mode="rebuttal",
+            )
+            self.assertIn("\\newcommand{\\R}{\\mathbb{R}}", ctx_blk)
+            self.assertIn("\\DeclareMathOperator{\\Tr}{Tr}", ctx_blk)
+            self.assertIn("@附加文件 — sections/proofs.tex", ctx_blk)
+            self.assertIn("thm:alpha", ctx_blk)
+
+            # Rebuttal demo mode yields clean rebuttal + patch
+            reb_evs = list(
+                stream_agent_turn(
+                    llm_config=LLMConfig(provider="demo"),
+                    project_dir=pdir,
+                    main_file="main.tex",
+                    current_file="main.tex",
+                    current_source=main_tex,
+                    cursor_line=7,
+                    selection="",
+                    messages=[{"role": "user", "content": "Reviewer 1 asks about regularity assumptions."}],
+                    contexts=["section"],
+                    mode="rebuttal",
+                )
+            )
+            reb_done = next(e["data"] for e in reb_evs if e["event"] == "done")
+            self.assertIn("Response to Reviewer", str(reb_done["reply"]))
+            self.assertGreaterEqual(len(reb_done["patches"]), 1)
+
+            # ---------- 4. Multi-File Subfile-Aware Auto-Fix Loop ----------
+            det_file, _det_ln = _detect_error_target_file(
+                pdir, "main.tex", [], "(./sections/proofs.tex\n! Undefined control sequence.\nl.3 By \\myUndefinedCmd"
+            )
+            self.assertEqual(det_file, "sections/proofs.tex")
+
+            def fake_autofix_stream(self_cli, sys_p, msgs, images=None):
+                patch_reply = (
+                    '<hachimitex_patch file="sections/proofs.tex" reason="移除未定义命令">\n'
+                    "<<<SEARCH\n"
+                    "By the broken command \\myUndefinedCmd we conclude.\n"
+                    "===\n"
+                    "By the energy bound on $\\R^d$ we conclude.\n"
+                    ">>>REPLACE\n"
+                    "</hachimitex_patch>"
+                )
+                yield ("delta", patch_reply)
+                yield ("usage", {"prompt_tokens": 50, "completion_tokens": 40, "total_tokens": 90})
+
+            with mock.patch.object(LLMClient, "chat_messages_stream", new=fake_autofix_stream):
+                af_evs = list(
+                    stream_autofix_loop(
+                        llm_config=LLMConfig(provider="openai", api_key="sk-test"),
+                        project_dir=pdir,
+                        main_file="main.tex",
+                        build_root=ctx.build_root,
+                        engine_pref="auto",
+                        pdfrender_bin=ctx.pdfrender_bin,
+                        max_rounds=2,
+                    )
+                )
+            af_done = next(e["data"] for e in af_evs if e["event"] == "done")
+            self.assertTrue(af_done["fixed"], f"Multi-file autofix did not succeed: {af_done}")
+            self.assertIn("sections/proofs.tex", af_done["updated_files"])
+            self.assertIn("energy bound", (pdir / "sections" / "proofs.tex").read_text(encoding="utf-8"))
+
+            # ---------- 5. Streaming Inline Edit SSE Endpoint (/api/ai/inline-edit/stream) ----------
+            c_ie, sse_ie = invoke(
+                "POST",
+                "/api/ai/inline-edit/stream",
+                {
+                    "project_id": "p_multi",
+                    "current_file": "main.tex",
+                    "source": main_tex,
+                    "selection": "This is a very good bound.",
+                    "instruction": "学术润色",
+                },
+            )
+            self.assertEqual(c_ie, 200)
+            self.assertIn("event: delta", sse_ie)
+            self.assertIn("event: done", sse_ie)
+            self.assertIn("highly effective", sse_ie)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

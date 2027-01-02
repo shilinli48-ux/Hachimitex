@@ -25,9 +25,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .agent import (
     apply_patch_to_text,
+    extract_project_custom_macros,
     run_inline_edit,
     stream_agent_turn,
     stream_autofix_loop,
+    stream_inline_edit,
 )
 from .beamer_tools import extract_beamer_frame_at_line, is_beamer_document
 from .bibtex import (
@@ -772,6 +774,12 @@ def make_handler(ctx: AppContext):
                 )
                 return
 
+            m_ai_chat = re.fullmatch(r"/api/projects/([^/]+)/ai-chat", path)
+            if m_ai_chat:
+                pid = m_ai_chat.group(1)
+                self._send_json(200, ctx.store.get_ai_chat(pid))
+                return
+
             if path == "/api/settings":
                 self._send_json(200, ctx.store.get_all_settings())
                 return
@@ -997,6 +1005,15 @@ def make_handler(ctx: AppContext):
                 fp.write_text(content, encoding="utf-8")
                 ctx.store.touch_project(m_file.group(1))
                 self._send_json(200, {"ok": True, "path": rel})
+                return
+
+            m_ai_chat_put = re.fullmatch(r"/api/projects/([^/]+)/ai-chat", path)
+            if m_ai_chat_put:
+                pid = m_ai_chat_put.group(1)
+                msgs = body.get("messages") if isinstance(body.get("messages"), list) else []
+                hist = body.get("history") if isinstance(body.get("history"), list) else []
+                usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+                self._send_json(200, ctx.store.save_ai_chat(pid, msgs, hist, usage))
                 return
 
             self._send_json(404, {"error": f"Unknown PUT endpoint: {path}"})
@@ -1622,6 +1639,7 @@ def make_handler(ctx: AppContext):
                 compile_errors = body.get("compile_errors") if isinstance(body.get("compile_errors"), list) else []
                 raw_log = str(body.get("raw_log") or "")
                 images = body.get("images") if isinstance(body.get("images"), list) else []
+                extra_files = body.get("extra_files") if isinstance(body.get("extra_files"), list) else []
 
                 self._send_sse_headers()
                 try:
@@ -1639,6 +1657,7 @@ def make_handler(ctx: AppContext):
                         compile_errors=compile_errors,
                         raw_log=raw_log,
                         images=images,
+                        extra_files=[str(x) for x in extra_files],
                     ):
                         self._write_sse(str(ev.get("event") or "message"), ev.get("data"))
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -1650,17 +1669,48 @@ def make_handler(ctx: AppContext):
                         pass
                 return
 
-            # 5f. Floating Inline Edit (⌘I)
-            if path == "/api/ai/inline-edit":
-                current_file = str(body.get("current_file") or "main.tex")
+            m_ai_chat_clr = re.fullmatch(r"/api/projects/([^/]+)/ai-chat/clear", path)
+            if m_ai_chat_clr:
+                self._send_json(200, ctx.store.clear_ai_chat(m_ai_chat_clr.group(1)))
+                return
+
+            # 5f. Floating Inline Edit (⌘I) — sync JSON & streaming SSE with custom macros
+            if path in {"/api/ai/inline-edit", "/api/ai/inline-edit/stream"}:
+                proj_id = str(body.get("project_id") or "").strip()
+                proj = ctx.store.get_project(proj_id) if proj_id else None
+                proj_dir = Path(str(proj["path"])) if proj else None
+                main_file = str(proj.get("main_file") or "main.tex") if proj else "main.tex"
+                current_file = str(body.get("current_file") or main_file)
                 selection = str(body.get("selection") or "")
                 instruction = str(body.get("instruction") or "").strip()
                 surrounding = str(body.get("surrounding_context") or "")
+                full_src = str(body.get("source") or "")
                 if not selection.strip():
                     self._send_json(400, {"error": "请先选中一段 LaTeX 代码或定位到某一行"})
                     return
                 if not instruction:
                     self._send_json(400, {"error": "请输入改写指令"})
+                    return
+                custom_macros = extract_project_custom_macros(proj_dir, main_file, current_file, full_src)
+                if path == "/api/ai/inline-edit/stream":
+                    self._send_sse_headers()
+                    try:
+                        for ev in stream_inline_edit(
+                            llm_config=ctx.llm_config(),
+                            current_file=current_file,
+                            selection=selection,
+                            instruction=instruction,
+                            surrounding_context=surrounding,
+                            custom_macros=custom_macros,
+                        ):
+                            self._write_sse(str(ev.get("event") or "message"), ev.get("data"))
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        pass
+                    except Exception as exc:
+                        try:
+                            self._write_sse("error", {"error": str(exc)})
+                        except OSError:
+                            pass
                     return
                 res = run_inline_edit(
                     llm_config=ctx.llm_config(),
@@ -1668,6 +1718,7 @@ def make_handler(ctx: AppContext):
                     selection=selection,
                     instruction=instruction,
                     surrounding_context=surrounding,
+                    custom_macros=custom_macros,
                 )
                 self._send_json(200, res)
                 return
