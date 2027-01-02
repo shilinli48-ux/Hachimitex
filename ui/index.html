@@ -754,12 +754,36 @@
           <span id="aiSessionTokens" class="ai-token-pill" data-tip="累计 Token 消耗">0 tok</span>
         </div>
         <div class="ai-drawer-head-actions">
+          <button id="btnAiRules" type="button" class="icon-btn icon-btn-xs ai-rules-btn" data-tip="项目写作规则与记忆" aria-label="项目写作规则">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-2.6-5 2.6v-10a1 1 0 0 1 1-1Z"/></svg>
+          </button>
           <button id="btnAiClearChat" type="button" class="icon-btn icon-btn-xs" data-tip="新对话" aria-label="新对话">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.3a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.3"/></svg>
           </button>
           <button id="btnCloseAiDrawer" type="button" class="icon-btn icon-btn-xs" data-tip="收起|⌘L" aria-label="收起">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5 10 8l-4.5 4.5"/></svg>
           </button>
+        </div>
+      </div>
+
+      <div id="aiRulesPopover" class="ai-rules-popover hidden" role="dialog" aria-label="项目写作规则与记忆">
+        <div class="ai-pop-head">
+          <span>项目写作规则与记忆</span>
+          <button id="btnCloseAiRules" type="button" class="icon-btn icon-btn-xs" aria-label="关闭">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3 3 6 6M9 3 3 9"/></svg>
+          </button>
+        </div>
+        <div class="ai-rules-hint">每篇论文独立保存；每次 AI 对话与 ⌘I 行内改写会自动遵守。</div>
+        <div class="ai-rules-presets" id="aiRulesPresets">
+          <button type="button" class="ie-chip" data-rule="微分算子统一使用 \mathrm{d}x，向量用 \mathbf{}">+ 微分 \mathrm{d}x</button>
+          <button type="button" class="ie-chip" data-rule="英文正文统一采用美式拼写与顶级数学期刊学术语域">+ 美式数学语域</button>
+          <button type="button" class="ie-chip" data-rule="严禁改动现有 \label{}、\ref{}、\eqref{} 与已定稿符号">+ 保护已有标签</button>
+          <button type="button" class="ie-chip" data-rule="定理证明保持严谨规范，明确列出正则性与边界条件">+ 严格证明规范</button>
+        </div>
+        <textarea id="aiRulesInput" class="ai-rules-textarea" rows="4" placeholder="例如：&#10;- 目标期刊为 Trans. AMS&#10;- 微分算子统一用 \mathrm{d}x&#10;- 不要改动第 1 节已定义的记号"></textarea>
+        <div class="ai-rules-footer">
+          <button id="btnClearAiRules" type="button" class="btn btn-xs btn-subtle">清空</button>
+          <button id="btnSaveAiRules" type="button" class="btn btn-xs btn-primary">保存规则</button>
         </div>
       </div>
 
@@ -1401,7 +1425,7 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.8.0</span></div>
+                <div class="setting-title">软件版本与在线更新 <span id="settingsVersionText" class="badge badge-muted" style="margin-left:6px;">v0.9.0</span></div>
                 <div class="setting-sub">仅拉取约 150 KB 增量代码包，1 秒升级，无需重新下载完整安装包</div>
               </div>
               <button id="btnCheckUpdateFromSettings" type="button" class="btn btn-tinted">检查更新</button>
@@ -1529,7 +1553,7 @@
         <div class="update-ver-card">
           <div class="update-ver-col">
             <span class="update-ver-label">当前版本</span>
-            <strong id="updateCurrentVer" class="update-ver-num">v0.8.0</strong>
+            <strong id="updateCurrentVer" class="update-ver-num">v0.9.0</strong>
           </div>
           <span class="update-ver-arrow">→</span>
           <div class="update-ver-col">

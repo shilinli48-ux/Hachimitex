@@ -46,6 +46,7 @@
     activeContexts: new Set(["section"]),
     extraFiles: new Set(), // additional project files attached via +@文件
     attachedImages: [], // [{id, dataUrl, mime}]
+    projectRules: "", // per-project persistent writing rules / memory
     sessionUsage: { prompt: 0, completion: 0, total: 0 },
     streamRafId: null,
     streamTargetMsg: null,
@@ -123,18 +124,24 @@
     agState.attachedImages = [];
     agState.messages = [];
     agState.history = [];
+    agState.projectRules = "";
     agState.sessionUsage = { prompt: 0, completion: 0, total: 0 };
+    updateRulesIndicator();
+    if ($("aiRulesPopover")) $("aiRulesPopover").classList.add("hidden");
     renderAttachedImages();
     renderExtraFilesStrip();
     renderSessionTokenPill();
 
     if (nextId) {
       try {
-        const res = await api("GET", `/api/projects/${encodeURIComponent(nextId)}/ai-chat`);
-        if (agState.activeProjectId === nextId && res && res.ok) {
-          agState.messages = Array.isArray(res.messages) ? res.messages : [];
-          agState.history = Array.isArray(res.history) ? res.history : [];
-          const u = res.usage || {};
+        const [chatRes, rulesRes] = await Promise.all([
+          api("GET", `/api/projects/${encodeURIComponent(nextId)}/ai-chat`).catch(() => null),
+          api("GET", `/api/projects/${encodeURIComponent(nextId)}/ai-rules`).catch(() => null),
+        ]);
+        if (agState.activeProjectId === nextId && chatRes && chatRes.ok) {
+          agState.messages = Array.isArray(chatRes.messages) ? chatRes.messages : [];
+          agState.history = Array.isArray(chatRes.history) ? chatRes.history : [];
+          const u = chatRes.usage || {};
           agState.sessionUsage = {
             prompt: Number(u.prompt || 0),
             completion: Number(u.completion || 0),
@@ -142,10 +149,67 @@
           };
           renderSessionTokenPill();
         }
+        if (agState.activeProjectId === nextId && rulesRes && rulesRes.ok) {
+          agState.projectRules = String(rulesRes.rules || "");
+          updateRulesIndicator();
+        }
       } catch {}
     }
     renderMessages();
     refreshContextState();
+  }
+
+  /* ---------- Per-Project AI Writing Rules / Persistent Memory ---------- */
+  function updateRulesIndicator() {
+    const btn = $("btnAiRules");
+    if (!btn) return;
+    const has = Boolean(agState.projectRules && agState.projectRules.trim());
+    btn.classList.toggle("has-rules", has);
+    btn.dataset.tip = has ? "项目写作规则与记忆（已启用）" : "项目写作规则与记忆";
+  }
+
+  function toggleRulesPopover() {
+    const pop = $("aiRulesPopover");
+    if (!pop) return;
+    const willOpen = pop.classList.contains("hidden");
+    closeComposerPopovers();
+    pop.classList.toggle("hidden", !willOpen);
+    if (willOpen && $("aiRulesInput")) {
+      $("aiRulesInput").value = agState.projectRules || "";
+      $("aiRulesInput").focus();
+    }
+  }
+
+  async function saveProjectRules(rulesText) {
+    const pid = agState.activeProjectId || (state.currentProject && state.currentProject.id) || "";
+    if (!pid) return showToast("请先打开一个项目");
+    try {
+      const res = await api("PUT", `/api/projects/${encodeURIComponent(pid)}/ai-rules`, { rules: rulesText });
+      agState.projectRules = String((res && res.rules) || "");
+      updateRulesIndicator();
+      if ($("aiRulesPopover")) $("aiRulesPopover").classList.add("hidden");
+      showToast(agState.projectRules ? "已保存本项目 AI 写作规则" : "已清空本项目 AI 写作规则");
+    } catch (err) {
+      showToast(`保存规则失败：${err.message}`, 3500);
+    }
+  }
+
+  async function rememberRuleFromMessage(text) {
+    const pid = agState.activeProjectId || (state.currentProject && state.currentProject.id) || "";
+    if (!pid) return showToast("请先打开一个项目");
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    try {
+      const res = await api("POST", `/api/projects/${encodeURIComponent(pid)}/ai-rules/append`, { rule: clean });
+      agState.projectRules = String((res && res.rules) || "");
+      updateRulesIndicator();
+      if ($("aiRulesInput") && $("aiRulesPopover") && !$("aiRulesPopover").classList.contains("hidden")) {
+        $("aiRulesInput").value = agState.projectRules;
+      }
+      showToast(res && res.added ? "已记住到本项目写作规则" : "该条规则已在记忆中");
+    } catch (err) {
+      showToast(`记住规则失败：${err.message}`, 3200);
+    }
   }
 
   /* ---------- Quick Model Switcher & Multi-File @Subfile Popovers ---------- */
@@ -453,13 +517,23 @@
   }
 
   function renderProseMarkdown(rawText, isStreaming = false) {
-    // Strip completed <hachimitex_patch> blocks so raw XML tags never clutter prose
-    let cleaned = String(rawText || "").replace(/<hachimitex_patch[\s\S]*?<\/hachimitex_patch>/gi, "");
+    // Strip completed <hachimitex_patch> and <hachimitex_tool> blocks so raw XML never clutters prose
+    let cleaned = String(rawText || "")
+      .replace(/<hachimitex_patch[\s\S]*?<\/hachimitex_patch>/gi, "")
+      .replace(/<hachimitex_tool\s+[^>]*?(?:\/>|>[\s\S]*?<\/hachimitex_tool>)/gi, "");
+    const openToolIdx = cleaned.search(/<hachimitex_tool/i);
+    if (openToolIdx !== -1) {
+      cleaned = cleaned.slice(0, openToolIdx).trimEnd();
+      if (isStreaming) {
+        cleaned += (cleaned ? "\n\n" : "") + "*正在调用项目工具自主查阅资料…*";
+      }
+    }
     const openIdx = cleaned.search(/<hachimitex_patch/i);
     if (openIdx !== -1) {
+      const patchChars = Math.max(0, cleaned.length - openIdx);
       cleaned = cleaned.slice(0, openIdx).trimEnd();
       if (isStreaming) {
-        cleaned += "\n\n*正在生成代码修改补丁…*";
+        cleaned += `\n\n*正在生成代码修改补丁…（已生成 ${patchChars} 字符）*`;
       }
     }
     cleaned = cleaned.trim();
@@ -727,7 +801,10 @@
             ? `<div class="ai-msg-meta">${m.contexts.map((c) => `<span>@${escapeHtml(c)}</span>`).join("")}</div>`
             : "";
           return `<div class="ai-msg user">
-            ${ctxNote}
+            <div class="ai-user-meta-row">
+              ${ctxNote}
+              <button type="button" class="ai-remember-btn" data-remember-idx="${mIdx}" title="把这条要求记住为本项目 AI 写作规则">记住规则</button>
+            </div>
             <div class="ai-msg-bubble">${imgsHtml}${escapeHtml(m.content).replace(/\n/g, "<br>")}</div>
           </div>`;
         }
@@ -804,10 +881,15 @@
             ${partial ? `<pre class="ai-code-block" style="max-height:180px;overflow:auto;margin:6px 8px;">${escapeHtml(partial)}</pre>` : ""}
             <div class="ai-patch-actions">
               ${partial ? `<button type="button" class="btn btn-xs btn-subtle btn-copy-trunc" data-midx="${mIdx}">复制已生成代码</button>` : "<span></span>"}
-              <span class="muted-hint" style="padding:0;">可发「继续用整节替换输出」重试</span>
+              <button type="button" class="btn btn-xs btn-primary btn-continue-trunc" data-midx="${mIdx}">继续分段续写</button>
             </div>
           </div>`;
         }
+
+        const autoCtxHtml =
+          m.autoContextLabels && m.autoContextLabels.length
+            ? `<div class="ai-auto-ctx-strip">${m.autoContextLabels.map((lbl) => `<span class="ai-auto-ctx-pill">${escapeHtml(lbl)}</span>`).join("")}</div>`
+            : "";
 
         const patches = m.patches || [];
         let patchesHtml = "";
@@ -819,14 +901,35 @@
             </div>`;
           }
           patchesHtml += patches
-            .map(
-              (p, pIdx) => `
+            .map((p, pIdx) => {
+              const pc = p.precheck || null;
+              let pcBadge = "";
+              let pcWarnHtml = "";
+              if (pc) {
+                if (pc.ok) {
+                  pcBadge = `<span class="badge badge-ok" title="已通过 AST 语法、括号闭合与原文匹配预检">${pc.auto_repaired ? "✓ 已自修通过" : "✓ 已预检"}</span>`;
+                } else {
+                  const issTxt = (pc.issues || []).join("；");
+                  pcBadge = `<span class="badge badge-warn" title="${escapeHtml(issTxt)}">⚠️ 预检警告</span>`;
+                  if (issTxt) {
+                    pcWarnHtml = `<div class="ai-patch-warn-strip">⚠️ ${escapeHtml(issTxt)}</div>`;
+                  }
+                }
+                if (pc.ok && pc.warnings && pc.warnings.length) {
+                  pcWarnHtml = `<div class="ai-patch-warn-strip">ℹ️ ${escapeHtml(pc.warnings.join("；"))}</div>`;
+                }
+              }
+              return `
               <div class="ai-patch-card ${p._applied ? "applied" : ""}">
                 <div class="ai-patch-head">
                   <span class="ai-patch-reason" title="${escapeHtml(p.reason || "")}">${p.kind === "replace_section" && p.section ? `[整节替换 · ${escapeHtml(p.section)}] ` : ""}${escapeHtml(p.reason || "代码修改补丁")}</span>
-                  <span class="badge ${p._applied ? "badge-ok" : "badge-muted"}">${p._applied ? "✓ 已应用" : escapeHtml(p.file || state.currentFile)}</span>
+                  <div class="ai-patch-badges">
+                    ${pcBadge}
+                    <span class="badge ${p._applied ? "badge-ok" : "badge-muted"}">${p._applied ? "✓ 已应用" : escapeHtml(p.file || state.currentFile)}</span>
+                  </div>
                 </div>
                 <div class="ai-patch-diff">${renderDiffRowsHtml(p.diff)}</div>
+                ${pcWarnHtml}
                 ${
                   m.isAutofix
                     ? ""
@@ -841,21 +944,22 @@
                         </div>
                       </div>`
                 }
-              </div>`
-            )
+              </div>`;
+            })
             .join("");
         }
 
         const usageHtml = (m.usage || isLastAssistant)
           ? `<div class="ai-msg-actions-row">
               <div class="ai-msg-meta">
-                ${m.usage ? `<span>${escapeHtml(m.usage.mode || "AI")}</span><span>· ↑${m.usage.prompt_tokens || 0} / ↓${m.usage.completion_tokens || 0} tok</span>${m.usage.elapsed_ms ? `<span>· ${(m.usage.elapsed_ms / 1000).toFixed(1)}s</span>` : ""}` : ""}
+                ${m.usage ? `<span>${escapeHtml(m.usage.mode || "AI")}</span><span>· ↑${m.usage.prompt_tokens || 0} / ↓${m.usage.completion_tokens || 0} tok</span>${m.usage.tool_calls ? `<span>· 自主工具 ${m.usage.tool_calls} 次</span>` : ""}${m.usage.continuation_rounds ? `<span>· 自动续写 ${m.usage.continuation_rounds} 轮</span>` : ""}${m.usage.elapsed_ms ? `<span>· ${(m.usage.elapsed_ms / 1000).toFixed(1)}s</span>` : ""}` : ""}
               </div>
               ${isLastAssistant ? `<button type="button" class="ai-regen-btn" data-regen="1" title="重新生成此回答">↻ 重新生成</button>` : ""}
             </div>`
           : "";
 
         return `<div class="ai-msg assistant">
+          ${autoCtxHtml}
           ${toolsHtml}
           ${thinkingHtml}
           ${guardHtml}
@@ -892,6 +996,12 @@
     container.querySelectorAll("[data-regen]").forEach((b) => {
       b.addEventListener("click", () => regenerateLastTurn());
     });
+    container.querySelectorAll("[data-remember-idx]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const msg = agState.messages[Number(b.dataset.rememberIdx)];
+        if (msg && msg.content) rememberRuleFromMessage(msg.content);
+      });
+    });
     container.querySelectorAll(".btn-copy-patch").forEach((b) => {
       b.addEventListener("click", async () => {
         const msg = agState.messages[Number(b.dataset.midx)];
@@ -912,6 +1022,12 @@
           await navigator.clipboard.writeText(code);
           showToast("已复制截断前生成的代码");
         } catch {}
+      });
+    });
+    container.querySelectorAll(".btn-continue-trunc").forEach((b) => {
+      b.addEventListener("click", () => {
+        if (agState.streaming) return;
+        sendAgentMessage("请紧接着上一条未闭合的补丁末尾继续输出剩余 LaTeX 代码，并用完整闭合的 <hachimitex_patch> 给出最终可应用的修改补丁。");
       });
     });
     container.querySelectorAll(".btn-apply-all-patches").forEach((b) => {
@@ -1077,15 +1193,38 @@
         "/api/ai/agent/stream",
         payload,
         (event, data) => {
-          if (event === "tool_start") {
-            assistantMsg.tools.push({ tool: data.tool, title: data.title, done: false, papers: [] });
+          if (event === "context") {
+            const parts = (data && Array.isArray(data.parts) ? data.parts : []).filter((pt) =>
+              ["rules", "dep_chain", "macros"].includes(pt.id)
+            );
+            if (parts.length > 0) {
+              assistantMsg.autoContextLabels = parts.map((pt) => pt.label).filter(Boolean);
+              renderMessages();
+            }
+          } else if (event === "clear_stream_prose") {
+            assistantMsg.content = "";
+            scheduleStreamingDomUpdate(assistantMsg);
+          } else if (event === "tool_start") {
+            const existingCont =
+              data.tool === "auto_continue"
+                ? assistantMsg.tools.find((t) => t.tool === "auto_continue")
+                : null;
+            if (existingCont) {
+              existingCont.done = false;
+              existingCont.title = data.title || existingCont.title;
+            } else {
+              assistantMsg.tools.push({ tool: data.tool, title: data.title, done: false, papers: [] });
+            }
             renderMessages();
           } else if (event === "tool_done") {
-            const lastTool = assistantMsg.tools[assistantMsg.tools.length - 1];
-            if (lastTool) {
-              lastTool.done = true;
-              lastTool.title = data.title || lastTool.title;
-              lastTool.papers = data.papers || [];
+            const targetTool =
+              data.tool === "auto_continue"
+                ? assistantMsg.tools.find((t) => t.tool === "auto_continue")
+                : assistantMsg.tools[assistantMsg.tools.length - 1];
+            if (targetTool) {
+              targetTool.done = true;
+              targetTool.title = data.title || targetTool.title;
+              targetTool.papers = data.papers || targetTool.papers || [];
             } else {
               assistantMsg.tools.push({ tool: data.tool, title: data.title, done: true, papers: data.papers || [] });
             }
@@ -1108,6 +1247,7 @@
               agState.streamRafId = null;
             }
             assistantMsg.streaming = false;
+            if (typeof data.reply === "string" && data.reply) assistantMsg.content = data.reply;
             if (data.reasoning && !assistantMsg.reasoning) assistantMsg.reasoning = data.reasoning;
             assistantMsg.patches = data.patches || [];
             assistantMsg.truncatedPatch = data.truncated_patch || null;
@@ -1412,6 +1552,40 @@
 
     document.querySelectorAll("#aiModeTabs .seg-btn").forEach((b) => {
       b.addEventListener("click", () => setAgentMode(b.dataset.aimode));
+    });
+
+    if ($("btnAiRules")) {
+      $("btnAiRules").addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleRulesPopover();
+      });
+    }
+    if ($("btnCloseAiRules")) {
+      $("btnCloseAiRules").addEventListener("click", () => {
+        if ($("aiRulesPopover")) $("aiRulesPopover").classList.add("hidden");
+      });
+    }
+    if ($("btnSaveAiRules")) {
+      $("btnSaveAiRules").addEventListener("click", () => {
+        saveProjectRules(($("aiRulesInput") && $("aiRulesInput").value) || "");
+      });
+    }
+    if ($("btnClearAiRules")) {
+      $("btnClearAiRules").addEventListener("click", () => {
+        if ($("aiRulesInput")) $("aiRulesInput").value = "";
+        saveProjectRules("");
+      });
+    }
+    document.querySelectorAll("#aiRulesPresets .ie-chip[data-rule]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const ta = $("aiRulesInput");
+        if (!ta) return;
+        const rule = `- ${chip.dataset.rule}`;
+        const cur = ta.value.trim();
+        if (cur.includes(chip.dataset.rule)) return;
+        ta.value = cur ? `${cur}\n${rule}` : rule;
+        ta.focus();
+      });
     });
 
     if ($("btnAiAutofixLoop")) $("btnAiAutofixLoop").addEventListener("click", runAutofixLoop);

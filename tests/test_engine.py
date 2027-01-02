@@ -3751,7 +3751,7 @@ A & B & C \\
 
             with mock.patch.object(cli_ds, "_http_post_sse_lines", side_effect=fake_ds_sse):
                 evs_ds = list(cli_ds.chat_messages_stream("sys", [{"role": "user", "content": "prove"}]))
-            self.assertEqual(captured_ds[0].get("max_tokens"), 8192)
+            self.assertEqual(captured_ds[0].get("max_tokens"), 32768)
             self.assertTrue(any(k == "reasoning" and "Step 1" in str(v) for k, v in evs_ds))
             self.assertTrue(any(k == "delta" and "Answer ok" in str(v) for k, v in evs_ds))
 
@@ -3878,6 +3878,539 @@ A & B & C \\
             self.assertIn("event: delta", sse_ie)
             self.assertIn("event: done", sse_ie)
             self.assertIn("highly effective", sse_ie)
+
+    def test_34_model_output_limits_and_3round_auto_continuation(self) -> None:
+        """Verify model-aware generous output caps, HTTP 400 downgrade retry, overlap stitching, and 3-round seamless auto-continuation."""
+        from unittest import mock
+
+        from engine.agent import (
+            MAX_CONTINUATION_ROUNDS,
+            _stitch_continuation,
+            apply_patch_to_text,
+            stream_agent_turn,
+            stream_inline_edit,
+        )
+        from engine.llm import LLMClient, LLMConfig
+
+        self.assertEqual(MAX_CONTINUATION_ROUNDS, 3)
+
+        # 1. Model-aware output caps (thinking models get full budget, deepseek-chat keeps 8192, o4-mini uses max_completion_tokens)
+        self.assertEqual(LLMClient._recommended_max_output_tokens("gemini", "gemini-2.5-flash", True), 65536)
+        self.assertEqual(LLMClient._recommended_max_output_tokens("gemini", "gemini-2.0-flash", True), 8192)
+        self.assertEqual(LLMClient._recommended_max_output_tokens("deepseek", "deepseek-reasoner", True), 32768)
+        self.assertEqual(LLMClient._recommended_max_output_tokens("deepseek", "deepseek-chat", True), 8192)
+        self.assertEqual(LLMClient._recommended_max_output_tokens("claude", "claude-sonnet-4-5", True), 32768)
+        self.assertEqual(LLMClient._recommended_max_output_tokens("openai", "gpt-4.1", True), 32768)
+        self.assertEqual(LLMClient._recommended_max_output_tokens("openai", "gpt-4o", True), 16384)
+        self.assertEqual(LLMClient._recommended_max_output_tokens("openai", "o4-mini", True), 32768)
+
+        # Verify Gemini 2.5 HTTP 400 fallback automatically drops 65536 -> 8192 cleanly
+        gem_payloads = []
+        cli_gem = LLMClient(LLMConfig(provider="gemini", api_key="AIza-test", model="gemini-2.5-pro"))
+
+        def fake_gem_sse(url, payload, headers):
+            gem_payloads.append(dict(payload["generationConfig"]))
+            if payload["generationConfig"]["maxOutputTokens"] > 8192:
+                raise RuntimeError("LLM API HTTP 400: maxOutputTokens exceeds limit")
+            yield json.dumps({"candidates": [{"content": {"parts": [{"text": "Fallback OK"}]}, "finishReason": "STOP"}]})
+
+        with mock.patch.object(cli_gem, "_http_post_sse_lines", side_effect=fake_gem_sse):
+            evs_g = list(cli_gem.chat_messages_stream("sys", [{"role": "user", "content": "hi"}]))
+        self.assertEqual(gem_payloads[0]["maxOutputTokens"], 65536)
+        self.assertEqual(gem_payloads[1]["maxOutputTokens"], 8192)
+        self.assertTrue(any(k == "delta" and v == "Fallback OK" for k, v in evs_g))
+
+        # Verify o4-mini sends max_completion_tokens (not max_tokens / not temperature)
+        o4_payloads = []
+        cli_o4 = LLMClient(LLMConfig(provider="openai", api_key="sk-test", model="o4-mini"))
+
+        def fake_o4_sse(url, payload, headers):
+            o4_payloads.append(dict(payload))
+            yield json.dumps({"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]})
+
+        with mock.patch.object(cli_o4, "_http_post_sse_lines", side_effect=fake_o4_sse):
+            list(cli_o4.chat_messages_stream("sys", [{"role": "user", "content": "hi"}]))
+        self.assertNotIn("temperature", o4_payloads[0])
+        self.assertNotIn("max_tokens", o4_payloads[0])
+        self.assertEqual(o4_payloads[0].get("max_completion_tokens"), 32768)
+
+        # 2. _stitch_continuation overlap & accidental fence/header deduplication
+        st1, f1 = _stitch_continuation("...\\begin{pr", "oof}\nBody.\n\\end{proof}", inside_patch=True)
+        self.assertEqual(st1, "oof}\nBody.\n\\end{proof}")
+        self.assertFalse(f1)
+
+        prev_lines = "\\section{Method}\nLet $u \\in H^1(\\Omega)$.\n\\begin{lemma}\nBound A.\n\\end{lemma}\n"
+        cont_dup = "```latex\n<hachimitex_patch file=\"main.tex\" section=\"Method\">\n<<<REPLACE_SECTION\n\\begin{lemma}\nBound A.\n\\end{lemma}\n\\begin{proof}\nProof B.\n\\end{proof}\n>>>END_SECTION\n</hachimitex_patch>\n```"
+        st2, f2 = _stitch_continuation(prev_lines, cont_dup, inside_patch=True)
+        self.assertTrue(f2)
+        self.assertNotIn("<hachimitex_patch", st2)
+        self.assertNotIn("Bound A.", st2)
+        self.assertIn("\\begin{proof}\nProof B.\n\\end{proof}", st2)
+        self.assertTrue(st2.endswith("</hachimitex_patch>"))
+
+        # 3. End-to-end 3-round seamless auto-continuation in stream_agent_turn (4 total segments -> 1 clean Diff patch!)
+        doc = (
+            "\\documentclass{article}\n\\begin{document}\n"
+            "\\section{Introduction}\nIntro text.\n\n"
+            "\\section{Main Proof}\n\\label{sec:main}\nOld short proof.\n\n"
+            "\\section{Conclusion}\nEnd text.\n\\end{document}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "cont_proj"
+            pdir.mkdir()
+            (pdir / "main.tex").write_text(doc, encoding="utf-8")
+
+            rounds_output = [
+                # Round 0 (initial): cut off mid-patch
+                (
+                    "已为你按整节替换输出新证明：\n"
+                    '<hachimitex_patch file="main.tex" section="Main Proof" reason="替换为完整新证明">\n'
+                    "<<<REPLACE_SECTION\n"
+                    "\\section{Main Proof}\n\\label{sec:main}\nStep 1: Energy estimate.\n",
+                    {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150, "truncated": True, "mode": "deepseek:deepseek-chat"},
+                ),
+                # Continuation Round 1 (repeats tail line + still cut off)
+                (
+                    "Step 1: Energy estimate.\nStep 2: Compactness argument.\n",
+                    {"prompt_tokens": 140, "completion_tokens": 40, "total_tokens": 180, "truncated": True, "mode": "deepseek:deepseek-chat"},
+                ),
+                # Continuation Round 2 (wrapped in accidental ```latex fence + still cut off)
+                (
+                    "```latex\nStep 2: Compactness argument.\nStep 3: Passing to the li\n```",
+                    {"prompt_tokens": 180, "completion_tokens": 35, "total_tokens": 215, "truncated": True, "mode": "deepseek:deepseek-chat"},
+                ),
+                # Continuation Round 3 (mid-word join + closes patch cleanly!)
+                (
+                    "mit gives the desired result.\n>>>END_SECTION\n</hachimitex_patch>",
+                    {"prompt_tokens": 220, "completion_tokens": 30, "total_tokens": 250, "truncated": False, "mode": "deepseek:deepseek-chat"},
+                ),
+            ]
+            call_idx = {"n": 0}
+
+            def fake_multi_round_stream(self_cli, sys_p, msgs, images=None):
+                idx = call_idx["n"]
+                call_idx["n"] += 1
+                txt, u = rounds_output[idx]
+                yield ("delta", txt)
+                yield ("usage", u)
+
+            with mock.patch.object(LLMClient, "chat_messages_stream", new=fake_multi_round_stream):
+                evs = list(
+                    stream_agent_turn(
+                        llm_config=LLMConfig(provider="deepseek", api_key="sk-fake", model="deepseek-chat"),
+                        project_dir=pdir,
+                        main_file="main.tex",
+                        current_file="main.tex",
+                        current_source=doc,
+                        cursor_line=5,
+                        selection="",
+                        messages=[{"role": "user", "content": "用新证明替换 Main Proof 这一节"}],
+                        contexts=["section"],
+                    )
+                )
+
+            self.assertEqual(call_idx["n"], 4)  # 1 initial + 3 continuation rounds
+            done_ev = next(e["data"] for e in evs if e["event"] == "done")
+            self.assertEqual(done_ev["continuation_rounds"], 3)
+            self.assertFalse(done_ev["truncated"])
+            self.assertIsNone(done_ev["truncated_patch"])
+            self.assertEqual(len(done_ev["patches"]), 1)
+            p = done_ev["patches"][0]
+            self.assertEqual(p["kind"], "replace_section")
+            self.assertEqual(p["section"], "Main Proof")
+            self.assertEqual(str(p["replace"]).count("Step 1: Energy estimate."), 1)
+            self.assertEqual(str(p["replace"]).count("Step 2: Compactness argument."), 1)
+            self.assertIn("Step 3: Passing to the limit gives the desired result.", str(p["replace"]))
+            self.assertEqual(done_ev["usage"]["completion_tokens"], 50 + 40 + 35 + 30)
+
+            updated_doc, applied_ok, _ = apply_patch_to_text(doc, str(p["search"]), str(p["replace"]))
+            self.assertTrue(applied_ok)
+            self.assertIn("Step 3: Passing to the limit gives the desired result.", updated_doc)
+            self.assertIn("\\section{Conclusion}", updated_doc)
+
+            # 4. Hard cap after 3 continuation rounds if STILL unclosed -> preserves partial_code cleanly
+            never_closes = {"n": 0}
+
+            def fake_never_close(self_cli, sys_p, msgs, images=None):
+                n = never_closes["n"]
+                never_closes["n"] += 1
+                if n == 0:
+                    yield ("delta", '<hachimitex_patch file="main.tex" section="Main Proof">\n<<<REPLACE_SECTION\nPart 0.\n')
+                else:
+                    yield ("delta", f"Part {n}.\n")
+                yield ("usage", {"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70, "truncated": True})
+
+            with mock.patch.object(LLMClient, "chat_messages_stream", new=fake_never_close):
+                evs_cap = list(
+                    stream_agent_turn(
+                        llm_config=LLMConfig(provider="deepseek", api_key="sk-fake", model="deepseek-chat"),
+                        project_dir=pdir,
+                        main_file="main.tex",
+                        current_file="main.tex",
+                        current_source=doc,
+                        cursor_line=5,
+                        selection="",
+                        messages=[{"role": "user", "content": "replace huge section"}],
+                        contexts=["section"],
+                    )
+                )
+            self.assertEqual(never_closes["n"], 4)  # initial + max 3 continuations
+            done_cap = next(e["data"] for e in evs_cap if e["event"] == "done")
+            self.assertEqual(done_cap["continuation_rounds"], 3)
+            self.assertTrue(done_cap["truncated"])
+            self.assertIsNotNone(done_cap["truncated_patch"])
+            for part_i in range(4):
+                self.assertIn(f"Part {part_i}.", str(done_cap["truncated_patch"]["partial_code"]))
+
+            # 5. Inline edit (⌘I) auto-continuation when truncated
+            ie_calls = {"n": 0}
+
+            def fake_ie_cont(self_cli, sys_p, msgs, images=None):
+                n = ie_calls["n"]
+                ie_calls["n"] += 1
+                if n == 0:
+                    yield ("delta", "First half of theorem ")
+                    yield ("usage", {"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40, "truncated": True})
+                else:
+                    yield ("delta", "of theorem and second half.")
+                    yield ("usage", {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50, "truncated": False})
+
+            with mock.patch.object(LLMClient, "chat_messages_stream", new=fake_ie_cont):
+                ie_evs = list(
+                    stream_inline_edit(
+                        llm_config=LLMConfig(provider="openai", api_key="sk-test"),
+                        current_file="main.tex",
+                        selection="Old theorem.",
+                        instruction="expand",
+                    )
+                )
+            ie_done = next(e["data"] for e in ie_evs if e["event"] == "done")
+            self.assertEqual(ie_calls["n"], 2)
+            self.assertEqual(ie_done["revised"], "First half of theorem and second half.")
+            self.assertEqual(ie_done["usage"]["continuation_rounds"], 1)
+
+    def test_35_v09_autonomous_agent_depchain_tools_precheck_and_rules(self) -> None:
+        """Verify v0.9.0 AI intelligence upgrades:
+        1. Auto dependency-chain context assembly (1-hop transitive \\ref + \\cite across subfiles)
+        2. Autonomous multi-step Tool-Use Agent loop (lookup_label, read_section, search_project, list_project_structure, search_papers)
+        3. Patch sandbox pre-check + silent 1-round auto-repair
+        4. Per-project AI writing rules / persistent memory (CRUD, append dedup, isolation, prompt injection)
+        """
+        import io
+        from unittest import mock
+
+        from engine.agent import (
+            build_agent_context,
+            execute_agent_tool,
+            parse_tool_calls,
+            precheck_patch,
+            resolve_dependency_chain_context,
+            stream_agent_turn,
+        )
+        from engine.llm import LLMClient, LLMConfig
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            h_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+                req_head = (
+                    f"{method} {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1\r\n"
+                    f"Content-Length: {len(raw_body)}\r\n"
+                    f"Content-Type: application/json\r\n\r\n"
+                ).encode("utf-8")
+
+                class _FakeSock:
+                    def __init__(self, payload: bytes) -> None:
+                        self._in = io.BytesIO(payload)
+                        self._out = io.BytesIO()
+
+                    def makefile(self, mode: str, *args, **kwargs):
+                        return self._in if "r" in mode else self._out
+
+                    def sendall(self, data: bytes) -> None:
+                        self._out.write(data)
+
+                    def close(self) -> None:
+                        pass
+
+                sock = _FakeSock(req_head + raw_body)
+                h_cls(sock, ("127.0.0.1", 0), None)
+                head, _, payload = sock._out.getvalue().partition(b"\r\n\r\n")
+                status_code = int(head.splitlines()[0].decode().split()[1])
+                return status_code, payload.decode("utf-8", errors="replace")
+
+            pdir = tmp_path / "pde_paper"
+            (pdir / "sections").mkdir(parents=True)
+            prelim_tex = (
+                "\\section{Preliminaries}\n"
+                "\\begin{assumption}\\label{assump:reg}\n"
+                "Assume $p > 2$ and $\\Omega \\subset \\mathbb{R}^d$ is smooth.\n"
+                "\\end{assumption}\n\n"
+                "\\begin{lemma}\\label{lem:energy}\n"
+                "Under Assumption~\\ref{assump:reg}, there exists $C_0 > 0$ such that $\\|u\\|_{H^1} \\le C_0$.\n"
+                "\\end{lemma}\n"
+            )
+            main_tex = (
+                "\\documentclass{article}\n"
+                "\\usepackage{amsmath,amssymb,amsthm}\n"
+                "\\begin{document}\n"
+                "\\input{sections/prelim}\n\n"
+                "\\section{Main Proof}\n"
+                "\\begin{theorem}\\label{thm:main}\n"
+                "Global existence holds.\n"
+                "\\end{theorem}\n"
+                "\\begin{proof}\n"
+                "By Lemma~\\ref{lem:energy} and Theorem~\\ref{thm:main}, following \\cite{evans2010}, we bound $u$.\n"
+                "\\end{proof}\n"
+                "\\end{document}\n"
+            )
+            refs_bib = (
+                "@book{evans2010,\n"
+                "  title={Partial Differential Equations},\n"
+                "  author={Lawrence C. Evans},\n"
+                "  year={2010},\n"
+                "  publisher={AMS}\n"
+                "}\n"
+            )
+            (pdir / "sections" / "prelim.tex").write_text(prelim_tex, encoding="utf-8")
+            (pdir / "main.tex").write_text(main_tex, encoding="utf-8")
+            (pdir / "refs.bib").write_text(refs_bib, encoding="utf-8")
+            ctx.store.register_project("pde1", "PDE Paper", pdir, "main.tex", "blank")
+
+            pdir2 = tmp_path / "other_paper"
+            pdir2.mkdir()
+            (pdir2 / "main.tex").write_text("\\documentclass{article}\\begin{document}Hi\\end{document}", encoding="utf-8")
+            ctx.store.register_project("pde2", "Other Paper", pdir2, "main.tex", "blank")
+
+            # ---------- 1. Auto Dependency-Chain Context (1-hop transitive \ref + \cite, skips self-label) ----------
+            ctx_blk, ctx_meta = build_agent_context(
+                project_dir=pdir,
+                main_file="main.tex",
+                current_file="main.tex",
+                current_source=main_tex,
+                cursor_line=11,
+                selection="",
+                contexts=["section"],
+                project_rules="- 微分算子统一用 \\mathrm{d}x",
+            )
+            self.assertIn("项目专属写作规范与记忆", ctx_blk)
+            self.assertIn("\\mathrm{d}x", ctx_blk)
+            self.assertIn("自动追踪的引用链上下文", ctx_blk)
+            self.assertIn("lem:energy", ctx_blk)
+            self.assertIn("C_0 > 0", ctx_blk)
+            self.assertIn("assump:reg", ctx_blk)  # 1-hop transitive expansion!
+            self.assertIn("p > 2", ctx_blk)
+            self.assertIn("Partial Differential Equations", ctx_blk)  # resolved \cite{evans2010}!
+            self.assertTrue(any(p["id"] == "dep_chain" for p in ctx_meta["parts"]))
+            self.assertTrue(any(p["id"] == "rules" for p in ctx_meta["parts"]))
+
+            # Direct check that self-defined thm:main is NOT re-injected as upstream dep
+            dep_only, dep_cnt = resolve_dependency_chain_context(
+                pdir, "main.tex", "main.tex", main_tex,
+                "\\begin{theorem}\\label{thm:main}X\\end{theorem}\\ref{thm:main} \\ref{lem:energy}",
+            )
+            self.assertNotIn("[main.tex:L7] 定理 (`\\label{thm:main}`)", dep_only)
+            self.assertGreaterEqual(dep_cnt["refs"], 2)  # lem:energy + assump:reg
+
+            # ---------- 2. Autonomous Multi-Step Tool-Use Agent Loop ----------
+            tcalls = parse_tool_calls(
+                '<hachimitex_tool name="lookup_label" label="lem:energy" />\n'
+                '<hachimitex_tool name="search_project" query="C_0" />'
+            )
+            self.assertEqual(len(tcalls), 2)
+            self.assertEqual(tcalls[0]["name"], "lookup_label")
+            self.assertEqual(tcalls[0]["args"]["label"], "lem:energy")
+
+            struct_res = execute_agent_tool("list_project_structure", {}, pdir, "main.tex", "main.tex", main_tex)
+            self.assertIn("sections/prelim.tex", str(struct_res["output"]))
+            self.assertIn("lem:energy", str(struct_res["output"]))
+
+            fake_paper_res = {
+                "results": [
+                    {
+                        "title": "Sobolev Spaces",
+                        "authors": ["Robert A. Adams"],
+                        "year": "2003",
+                        "venue": "Academic Press",
+                        "doi": "",
+                        "url": "https://example.org/adams",
+                        "cite_key": "adams2003sobolev",
+                        "bibtex": "@book{adams2003sobolev,\n  title={Sobolev Spaces},\n  author={Adams, Robert A.},\n  year={2003}\n}",
+                    }
+                ]
+            }
+            tool_turn_idx = {"n": 0}
+            seen_prompts: list[str] = []
+
+            def fake_tool_agent_stream(self_cli, sys_p, msgs, images=None):
+                n = tool_turn_idx["n"]
+                tool_turn_idx["n"] += 1
+                seen_prompts.append(str(msgs[-1]["content"]))
+                if n == 0:
+                    yield (
+                        "delta",
+                        '<hachimitex_tool name="lookup_label" label="lem:energy" />\n'
+                        '<hachimitex_tool name="search_project" query="C_0" />',
+                    )
+                    yield ("usage", {"prompt_tokens": 120, "completion_tokens": 25, "total_tokens": 145})
+                elif n == 1:
+                    yield (
+                        "delta",
+                        '<hachimitex_tool name="read_section" file="sections/prelim.tex" section="Preliminaries" />\n'
+                        '<hachimitex_tool name="search_papers" query="Sobolev Spaces" limit="1" />',
+                    )
+                    yield ("usage", {"prompt_tokens": 200, "completion_tokens": 30, "total_tokens": 230})
+                else:
+                    yield (
+                        "delta",
+                        "已跨文件核对 `lem:energy` 与 `assump:reg` 并补充文献引用：\n"
+                        '<hachimitex_patch file="main.tex" reason="补充引用 Adams 2003">\n'
+                        "<<<SEARCH\n"
+                        "By Lemma~\\ref{lem:energy} and Theorem~\\ref{thm:main}, following \\cite{evans2010}, we bound $u$.\n"
+                        "===\n"
+                        "By Lemma~\\ref{lem:energy} (under $p > 2$) and Theorem~\\ref{thm:main}, following \\cite{evans2010, adams2003sobolev}, we bound $u$.\n"
+                        ">>>REPLACE\n"
+                        "</hachimitex_patch>",
+                    )
+                    yield ("usage", {"prompt_tokens": 300, "completion_tokens": 80, "total_tokens": 380})
+
+            with mock.patch("engine.agent.search_papers", return_value=fake_paper_res), \
+                 mock.patch.object(LLMClient, "chat_messages_stream", new=fake_tool_agent_stream):
+                tool_evs = list(
+                    stream_agent_turn(
+                        llm_config=LLMConfig(provider="openai", api_key="sk-test", model="gpt-4.1"),
+                        project_dir=pdir,
+                        main_file="main.tex",
+                        current_file="main.tex",
+                        current_source=main_tex,
+                        cursor_line=11,
+                        selection="",
+                        messages=[{"role": "user", "content": "核对证明依赖并补充 Sobolev 参考文献"}],
+                        contexts=["section"],
+                    )
+                )
+
+            self.assertEqual(tool_turn_idx["n"], 3)
+            self.assertIn("C_0 > 0", seen_prompts[1])
+            self.assertIn("adams2003sobolev", seen_prompts[2])
+            self.assertIn("adams2003sobolev", (pdir / "refs.bib").read_text(encoding="utf-8"))
+            self.assertTrue(any(e["event"] == "clear_stream_prose" for e in tool_evs))
+            done_t = next(e["data"] for e in tool_evs if e["event"] == "done")
+            self.assertEqual(done_t["tool_calls"], 4)
+            self.assertNotIn("<hachimitex_tool", str(done_t["reply"]))
+            self.assertEqual(done_t["usage"]["completion_tokens"], 25 + 30 + 80)
+            self.assertEqual(len(done_t["patches"]), 1)
+            self.assertTrue(done_t["patches"][0]["precheck"]["ok"])
+            self.assertFalse(done_t["patches"][0]["precheck"]["auto_repaired"])
+
+            # ---------- 3. Patch Pre-Check & Silent 1-Round Auto-Repair ----------
+            bad_patch = {
+                "file": "main.tex",
+                "search": "Global existence holds.",
+                "replace": "Global existence holds:\n\\begin{align}\n  \\|u\\|_{H^1} \\le C_0.\n",  # missing \end{align}!
+            }
+            chk_bad = precheck_patch(main_tex, bad_patch, project_dir=pdir, main_file="main.tex")
+            self.assertFalse(chk_bad["ok"])
+            self.assertTrue(len(chk_bad["issues"]) >= 1)
+
+            rep_idx = {"n": 0}
+
+            def fake_repair_stream(self_cli, sys_p, msgs, images=None):
+                n = rep_idx["n"]
+                rep_idx["n"] += 1
+                if n == 0:
+                    # First round outputs broken patch missing \end{align}
+                    yield (
+                        "delta",
+                        "为你补充能量估计公式：\n"
+                        '<hachimitex_patch file="main.tex" reason="补充能量估计">\n'
+                        "<<<SEARCH\nGlobal existence holds.\n===\n"
+                        "Global existence holds:\n\\begin{align}\n  \\|u\\|_{H^1} \\le C_0.\n"
+                        ">>>REPLACE\n</hachimitex_patch>",
+                    )
+                    yield ("usage", {"prompt_tokens": 90, "completion_tokens": 40, "total_tokens": 130})
+                else:
+                    # Silent repair round receives diagnostic & fixes missing \end{align}
+                    self.assertIn("预检未通过", str(msgs[-1]["content"]))
+                    yield (
+                        "delta",
+                        '<hachimitex_patch file="main.tex" reason="补充能量估计（已修正环境闭合）">\n'
+                        "<<<SEARCH\nGlobal existence holds.\n===\n"
+                        "Global existence holds:\n\\begin{align}\n  \\|u\\|_{H^1} \\le C_0.\n\\end{align}\n"
+                        ">>>REPLACE\n</hachimitex_patch>",
+                    )
+                    yield ("usage", {"prompt_tokens": 110, "completion_tokens": 45, "total_tokens": 155})
+
+            with mock.patch.object(LLMClient, "chat_messages_stream", new=fake_repair_stream):
+                rep_evs = list(
+                    stream_agent_turn(
+                        llm_config=LLMConfig(provider="openai", api_key="sk-test", model="gpt-4.1"),
+                        project_dir=pdir,
+                        main_file="main.tex",
+                        current_file="main.tex",
+                        current_source=main_tex,
+                        cursor_line=8,
+                        selection="",
+                        messages=[{"role": "user", "content": "把能量估计公式补到定理中"}],
+                        contexts=["section"],
+                    )
+                )
+            self.assertEqual(rep_idx["n"], 2)
+            done_rep = next(e["data"] for e in rep_evs if e["event"] == "done")
+            self.assertTrue(done_rep["patch_repaired"])
+            self.assertEqual(len(done_rep["patches"]), 1)
+            self.assertTrue(done_rep["patches"][0]["precheck"]["ok"])
+            self.assertTrue(done_rep["patches"][0]["precheck"]["auto_repaired"])
+            self.assertIn("\\end{align}", str(done_rep["patches"][0]["replace"]))
+
+            # ---------- 4. Per-Project AI Rules HTTP API (CRUD, Append Dedup, Isolation, Inline Edit Injection) ----------
+            c, r1 = invoke("PUT", "/api/projects/pde1/ai-rules", {"rules": "- 微分统一用 \\mathrm{d}x"})
+            self.assertEqual(c, 200)
+            self.assertIn("\\mathrm{d}x", json.loads(r1)["rules"])
+
+            c, r_app1 = invoke("POST", "/api/projects/pde1/ai-rules/append", {"rule": "目标期刊 Trans. AMS"})
+            self.assertEqual(c, 200)
+            d_app1 = json.loads(r_app1)
+            self.assertTrue(d_app1["added"])
+            self.assertIn("Trans. AMS", d_app1["rules"])
+
+            # Duplicate append should be cleanly ignored
+            c, r_app2 = invoke("POST", "/api/projects/pde1/ai-rules/append", {"rule": "目标期刊 Trans. AMS"})
+            self.assertEqual(c, 200)
+            self.assertFalse(json.loads(r_app2)["added"])
+
+            # Project 2 is completely isolated
+            c, r_p2 = invoke("GET", "/api/projects/pde2/ai-rules")
+            self.assertEqual(c, 200)
+            self.assertEqual(json.loads(r_p2)["rules"], "")
+
+            # Inline edit endpoint automatically injects pde1's project_rules into prompt!
+            captured_ie_prompt = []
+
+            def fake_ie_rules_stream(self_cli, sys_p, msgs, images=None):
+                captured_ie_prompt.append(str(msgs[0]["content"]))
+                yield ("delta", "Revised with \\mathrm{d}x.")
+                yield ("usage", {"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40})
+
+            with mock.patch.object(LLMClient, "chat_messages_stream", new=fake_ie_rules_stream):
+                c_ie, sse_ie = invoke(
+                    "POST",
+                    "/api/ai/inline-edit/stream",
+                    {
+                        "project_id": "pde1",
+                        "current_file": "main.tex",
+                        "source": main_tex,
+                        "selection": "Global existence holds.",
+                        "instruction": "润色",
+                    },
+                )
+            self.assertEqual(c_ie, 200)
+            self.assertIn("Trans. AMS", captured_ie_prompt[0])
+            self.assertIn("\\mathrm{d}x", captured_ie_prompt[0])
 
 
 if __name__ == "__main__":

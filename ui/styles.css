@@ -5019,3 +5019,117 @@ body.theme-dark .inline-edit-bar {
   background: var(--surface-2);
   color: var(--primary);
 }
+
+/* ---------- v0.9.0 Autonomous Agent: Project Rules Memory, Pre-Check Badges & Auto-Context ---------- */
+.ai-rules-btn {
+  position: relative;
+}
+.ai-rules-btn.has-rules::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.ai-rules-popover {
+  margin: 0 10px 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.10);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.ai-rules-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+.ai-rules-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ai-rules-textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 7px 8px;
+  resize: vertical;
+  outline: none;
+}
+.ai-rules-textarea:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.ai-rules-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ai-user-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.ai-remember-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+  padding: 1px 5px;
+  border-radius: 5px;
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.ai-msg.user:hover .ai-remember-btn,
+.ai-remember-btn:focus {
+  opacity: 1;
+}
+.ai-remember-btn:hover {
+  background: var(--surface-2);
+  color: var(--primary);
+}
+.ai-auto-ctx-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.ai-auto-ctx-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.ai-patch-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.ai-patch-warn-strip {
+  padding: 5px 9px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-top: 1px solid var(--border);
+}

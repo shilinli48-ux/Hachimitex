@@ -780,6 +780,11 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, ctx.store.get_ai_chat(pid))
                 return
 
+            m_ai_rules_get = re.fullmatch(r"/api/projects/([^/]+)/ai-rules", path)
+            if m_ai_rules_get:
+                self._send_json(200, ctx.store.get_ai_rules(m_ai_rules_get.group(1)))
+                return
+
             if path == "/api/settings":
                 self._send_json(200, ctx.store.get_all_settings())
                 return
@@ -1014,6 +1019,13 @@ def make_handler(ctx: AppContext):
                 hist = body.get("history") if isinstance(body.get("history"), list) else []
                 usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
                 self._send_json(200, ctx.store.save_ai_chat(pid, msgs, hist, usage))
+                return
+
+            m_ai_rules_put = re.fullmatch(r"/api/projects/([^/]+)/ai-rules", path)
+            if m_ai_rules_put:
+                pid = m_ai_rules_put.group(1)
+                rules_txt = str(body.get("rules") or "")
+                self._send_json(200, ctx.store.save_ai_rules(pid, rules_txt))
                 return
 
             self._send_json(404, {"error": f"Unknown PUT endpoint: {path}"})
@@ -1640,6 +1652,7 @@ def make_handler(ctx: AppContext):
                 raw_log = str(body.get("raw_log") or "")
                 images = body.get("images") if isinstance(body.get("images"), list) else []
                 extra_files = body.get("extra_files") if isinstance(body.get("extra_files"), list) else []
+                project_rules = str(ctx.store.get_ai_rules(proj_id).get("rules") or "") if proj_id else ""
 
                 self._send_sse_headers()
                 try:
@@ -1658,6 +1671,7 @@ def make_handler(ctx: AppContext):
                         raw_log=raw_log,
                         images=images,
                         extra_files=[str(x) for x in extra_files],
+                        project_rules=project_rules,
                     ):
                         self._write_sse(str(ev.get("event") or "message"), ev.get("data"))
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -1674,7 +1688,14 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, ctx.store.clear_ai_chat(m_ai_chat_clr.group(1)))
                 return
 
-            # 5f. Floating Inline Edit (⌘I) — sync JSON & streaming SSE with custom macros
+            m_ai_rules_app = re.fullmatch(r"/api/projects/([^/]+)/ai-rules/append", path)
+            if m_ai_rules_app:
+                pid = m_ai_rules_app.group(1)
+                rule_line = str(body.get("rule") or "")
+                self._send_json(200, ctx.store.append_ai_rule(pid, rule_line))
+                return
+
+            # 5f. Floating Inline Edit (⌘I) — sync JSON & streaming SSE with custom macros & project rules
             if path in {"/api/ai/inline-edit", "/api/ai/inline-edit/stream"}:
                 proj_id = str(body.get("project_id") or "").strip()
                 proj = ctx.store.get_project(proj_id) if proj_id else None
@@ -1692,6 +1713,7 @@ def make_handler(ctx: AppContext):
                     self._send_json(400, {"error": "请输入改写指令"})
                     return
                 custom_macros = extract_project_custom_macros(proj_dir, main_file, current_file, full_src)
+                project_rules = str(ctx.store.get_ai_rules(proj_id).get("rules") or "") if proj_id else ""
                 if path == "/api/ai/inline-edit/stream":
                     self._send_sse_headers()
                     try:
@@ -1702,6 +1724,7 @@ def make_handler(ctx: AppContext):
                             instruction=instruction,
                             surrounding_context=surrounding,
                             custom_macros=custom_macros,
+                            project_rules=project_rules,
                         ):
                             self._write_sse(str(ev.get("event") or "message"), ev.get("data"))
                     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -1719,6 +1742,7 @@ def make_handler(ctx: AppContext):
                     instruction=instruction,
                     surrounding_context=surrounding,
                     custom_macros=custom_macros,
+                    project_rules=project_rules,
                 )
                 self._send_json(200, res)
                 return

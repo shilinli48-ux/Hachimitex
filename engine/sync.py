@@ -208,6 +208,11 @@ class WorkspaceStore:
                     usage_json TEXT NOT NULL DEFAULT '{}',
                     updated_at REAL NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS project_ai_rules (
+                    project_id TEXT PRIMARY KEY,
+                    rules_text TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL DEFAULT 0
+                );
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(project_comments)").fetchall()}
@@ -677,6 +682,7 @@ class WorkspaceStore:
             conn.execute("DELETE FROM snapshots WHERE project_id = ?", (project_id,))
             conn.execute("DELETE FROM project_comments WHERE project_id = ?", (project_id,))
             conn.execute("DELETE FROM project_ai_chats WHERE project_id = ?", (project_id,))
+            conn.execute("DELETE FROM project_ai_rules WHERE project_id = ?", (project_id,))
             conn.commit()
         files_deleted = False
         if delete_files and is_managed and pdir.exists():
@@ -2670,3 +2676,57 @@ class WorkspaceStore:
             conn.execute("DELETE FROM project_ai_chats WHERE project_id = ?", (pid,))
             conn.commit()
         return {"ok": True}
+
+    # ---------- Per-Project AI Writing Rules / Persistent Memory ----------
+    def get_ai_rules(self, project_id: str) -> Dict[str, object]:
+        pid = (project_id or "").strip()
+        if not pid:
+            return {"ok": True, "rules": "", "updated_at": 0.0}
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT rules_text, updated_at FROM project_ai_rules WHERE project_id = ?",
+                (pid,),
+            ).fetchone()
+        if not row:
+            return {"ok": True, "rules": "", "updated_at": 0.0}
+        return {
+            "ok": True,
+            "rules": str(row["rules_text"] or ""),
+            "updated_at": float(row["updated_at"] or 0.0),
+        }
+
+    def save_ai_rules(self, project_id: str, rules_text: str) -> Dict[str, object]:
+        pid = (project_id or "").strip()
+        if not pid:
+            raise ValueError("缺少项目 ID")
+        cleaned = str(rules_text or "").replace("\r\n", "\n").strip()[:4000]
+        now = time.time()
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO project_ai_rules (project_id, rules_text, updated_at) VALUES (?, ?, ?)",
+                (pid, cleaned, now),
+            )
+            conn.commit()
+        return {"ok": True, "rules": cleaned, "updated_at": now}
+
+    def append_ai_rule(self, project_id: str, rule_line: str) -> Dict[str, object]:
+        pid = (project_id or "").strip()
+        if not pid:
+            raise ValueError("缺少项目 ID")
+        item = re.sub(r"\s+", " ", str(rule_line or "").strip())
+        if not item:
+            cur = self.get_ai_rules(pid)
+            return {"ok": True, "rules": cur["rules"], "added": False, "updated_at": cur["updated_at"]}
+        if len(item) > 280:
+            item = item[:277].rstrip() + "…"
+        cur_text = str(self.get_ai_rules(pid).get("rules") or "").strip()
+        existing_lines = [ln.strip() for ln in cur_text.splitlines() if ln.strip()]
+        norm_new = re.sub(r"^[-*•]\s*", "", item).strip().lower()
+        for ex in existing_lines:
+            if re.sub(r"^[-*•]\s*", "", ex).strip().lower() == norm_new:
+                return {"ok": True, "rules": cur_text, "added": False, "updated_at": time.time()}
+        bullet = item if re.match(r"^[-*•]\s+", item) else f"- {item}"
+        merged = (cur_text + "\n" + bullet).strip() if cur_text else bullet
+        saved = self.save_ai_rules(pid, merged)
+        saved["added"] = True
+        return saved

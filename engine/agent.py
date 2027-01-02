@@ -29,6 +29,7 @@ from .bibtex import (
 )
 from .compiler import compile_tex
 from .diff_tools import compute_visual_diff
+from .linter import lint_latex
 from .llm import LLMClient, LLMConfig, estimate_tokens
 from .math_tools import scan_project_math_index
 from .packages import analyze_packages, inject_missing_packages
@@ -49,6 +50,93 @@ _SECTION_REPLACE_BODY_RE = re.compile(
 )
 _ATTR_RE = re.compile(r'(\w+)\s*=\s*"([^"]*)"')
 _CITE_KEY_RE = re.compile(r"\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{([^{}]+)\}")
+_REF_KEY_RE = re.compile(r"\\(?:eq|c|C|page|auto|name|v)?ref\*?\{([^{}]+)\}")
+_TOOL_CALL_RE = re.compile(
+    r"<hachimitex_tool\s+([^>]*?)(?:/>|>([\s\S]*?)</hachimitex_tool>)",
+    re.IGNORECASE,
+)
+MAX_CONTINUATION_ROUNDS = 3
+MAX_AGENT_TOOL_ROUNDS = 4
+
+
+def _build_continuation_prompt(existing: str, inside_patch: bool) -> str:
+    """Build a laser-focused continuation prompt with a tail anchor to prevent repetition."""
+    tail_anchor = existing[-280:] if len(existing) > 280 else existing
+    if inside_patch:
+        return (
+            "你的上一条回复在 `<hachimitex_patch>` 补丁内部达到长度上限被截断，尚未闭合。\n"
+            "请**紧接着**下方末尾字符继续输出剩余的 LaTeX 代码，直到完整输出 `>>>END_SECTION`（或 `>>>REPLACE`）以及 `</hachimitex_patch>` 闭合标签：\n"
+            "- 严禁重复已输出内容，严禁重新输出 `<hachimitex_patch>` 开头或 `<<<REPLACE_SECTION`，严禁加任何解释或 Markdown 代码围栏；\n"
+            "- 直接从截断处下一字符无缝接续输出即可。\n\n"
+            "已输出末尾（仅供衔接定位，请勿重复）：\n"
+            f"```\n{tail_anchor}\n```"
+        )
+    return (
+        "你的上一条回复因达到单次输出长度上限被截断。\n"
+        "请**紧接着**下方末尾字符无缝继续输出剩余内容（严禁重复前面已写部分，也不要加任何开场白）：\n\n"
+        "已输出末尾（仅供衔接定位，请勿重复）：\n"
+        f"```\n{tail_anchor}\n```"
+    )
+
+
+def _stitch_continuation(existing: str, continuation: str, inside_patch: bool = True) -> Tuple[str, bool]:
+    """Clean accidental wrapper tags/fences and deduplicate any suffix-prefix overlap between segments.
+
+    Returns `(cleaned_continuation, stripped_leading_fence)`.
+    """
+    cont = str(continuation or "")
+    if not cont:
+        return "", False
+
+    stripped_fence = False
+    if inside_patch:
+        # 1. Strip accidental leading markdown fence (e.g. ```latex\n)
+        m_f = re.match(r"^\s*```(?:latex|tex|xml)?[ \t]*\r?\n", cont, flags=re.IGNORECASE)
+        if m_f:
+            cont = cont[m_f.end() :]
+            stripped_fence = True
+        # 2. Strip accidental re-emitted <hachimitex_patch ...> / <<<REPLACE_SECTION header
+        m_reopen = re.match(
+            r"^\s*(?:[^\n<]{0,60}\r?\n)?<hachimitex_patch(?:\s+[^>]*)?>\s*(?:<<<(?:REPLACE_SECTION|SEARCH)\r?\n)?",
+            cont,
+            flags=re.IGNORECASE,
+        )
+        if m_reopen:
+            cont = cont[m_reopen.end() :]
+        else:
+            m_sec_reopen = re.match(r"^\s*<<<REPLACE_SECTION\r?\n", cont, flags=re.IGNORECASE)
+            if m_sec_reopen:
+                cont = cont[m_sec_reopen.end() :]
+        if stripped_fence:
+            cont = re.sub(r"\r?\n```\s*$", "", cont)
+
+    if not existing or not cont:
+        return cont, stripped_fence
+
+    # 3. Exact suffix-prefix overlap deduplication (longest match in 8..600 chars, or >=1 full non-empty line >=6 chars)
+    max_ov = min(len(existing), len(cont), 600)
+    for k in range(max_ov, 5, -1):
+        sub = cont[:k]
+        if existing.endswith(sub) and (k >= 8 or ("\n" in sub and len(sub.strip()) >= 6)):
+            return cont[k:], stripped_fence
+
+    # 4. Newline-tolerant suffix-prefix overlap (e.g., existing ends with "\n" and model repeated the last 1-3 lines)
+    ex_r = existing.rstrip("\r\n")
+    ex_had_nl = len(ex_r) < len(existing)
+    cont_l = cont.lstrip("\r\n")
+    max_ov2 = min(len(ex_r), len(cont_l), 600)
+    for k in range(max_ov2, 5, -1):
+        sub = cont_l[:k]
+        if ex_r.endswith(sub) and (k >= 8 or (len(sub.strip()) >= 6 and (k == len(cont_l) or cont_l[k] in "\r\n"))):
+            rest = cont_l[k:]
+            if ex_had_nl:
+                if rest.startswith("\r\n"):
+                    rest = rest[2:]
+                elif rest.startswith("\n"):
+                    rest = rest[1:]
+            return rest, stripped_fence
+
+    return cont, stripped_fence
 
 
 def _strip_tex_comment(line: str) -> str:
@@ -300,6 +388,510 @@ def extract_project_custom_macros(
     return "\n".join(lines_out)
 
 
+def _read_full_label_block(
+    project_dir: Path,
+    rel_file: str,
+    label_line: int,
+    active_file: str,
+    active_source: str,
+    max_chars: int = 2400,
+) -> str:
+    """Read the complete enclosing theorem/equation/section snippet around `label_line`."""
+    text = ""
+    if rel_file == active_file and active_source:
+        text = active_source
+    elif project_dir.is_dir():
+        cand = (project_dir / rel_file).resolve()
+        if project_dir.resolve() in cand.parents and cand.is_file():
+            try:
+                text = cand.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+    if not text:
+        return ""
+    lines = text.splitlines()
+    idx = max(0, min(len(lines) - 1, int(label_line or 1) - 1))
+
+    # Walk upward up to 40 lines to locate enclosing \begin{...} if any
+    start = max(0, idx - 3)
+    enclosing_env = ""
+    for i in range(idx, max(-1, idx - 45), -1):
+        code = _strip_tex_comment(lines[i])
+        m_b = re.search(r"\\begin\{([a-zA-Z0-9*]+)\}", code)
+        if m_b:
+            env = m_b.group(1)
+            if env not in {"document", "itemize", "enumerate", "center"}:
+                start = i
+                enclosing_env = env
+                break
+        if _HEADING_RE.match(code):
+            start = i
+            break
+
+    end = min(len(lines), idx + 12)
+    if enclosing_env:
+        end_tag = f"\\end{{{enclosing_env}}}"
+        for j in range(idx, min(len(lines), start + 120)):
+            if end_tag in _strip_tex_comment(lines[j]):
+                end = j + 1
+                break
+    snippet = "\n".join(lines[start:end]).strip()
+    if len(snippet) > max_chars:
+        snippet = snippet[:max_chars].rstrip() + "\n% ... (truncated)"
+    return snippet
+
+
+def resolve_dependency_chain_context(
+    project_dir: Optional[Path],
+    main_file: str,
+    current_file: str,
+    current_source: str,
+    focal_text: str,
+    include_cites: bool = True,
+    max_chars: int = 4200,
+) -> Tuple[str, Dict[str, int]]:
+    """Automatically resolve upstream `\\ref`/`\\eqref`/`\\cref` definitions (with 1-hop expansion)
+    and `\\cite` bibliography entries referenced by `focal_text`, skipping anything already defined inside `focal_text`.
+    """
+    if not focal_text or not focal_text.strip():
+        return "", {"refs": 0, "cites": 0}
+    if not project_dir or not project_dir.is_dir():
+        return "", {"refs": 0, "cites": 0}
+
+    # Labels already defined inside focal_text don't need re-injection
+    defined_here = {
+        m.group(1).strip()
+        for m in re.finditer(r"\\label\{([^{}]+)\}", focal_text)
+        if m.group(1).strip()
+    }
+
+    def _extract_refs(txt: str) -> List[str]:
+        out: List[str] = []
+        for m in _REF_KEY_RE.finditer(txt):
+            for k in m.group(1).split(","):
+                ck = k.strip()
+                if ck and ck not in out:
+                    out.append(ck)
+        return out
+
+    first_hop_refs = [k for k in _extract_refs(focal_text) if k not in defined_here]
+    cite_keys: List[str] = []
+    if include_cites:
+        for m in _CITE_KEY_RE.finditer(focal_text):
+            for k in m.group(1).split(","):
+                ck = k.strip()
+                if ck and ck not in cite_keys:
+                    cite_keys.append(ck)
+
+    if not first_hop_refs and not cite_keys:
+        return "", {"refs": 0, "cites": 0}
+
+    blocks: List[str] = []
+    used_chars = 0
+    resolved_refs = 0
+    resolved_cites = 0
+
+    if first_hop_refs:
+        try:
+            midx = scan_project_math_index(
+                project_dir,
+                main_file=main_file,
+                active_file=current_file,
+                active_source=current_source,
+            )
+            label_map = {str(it.get("key") or ""): it for it in (midx.get("labels") or []) if it.get("key")}
+        except Exception:
+            label_map = {}
+
+        seen: Set[str] = set(defined_here)
+        queue: List[Tuple[str, int]] = [(k, 0) for k in first_hop_refs]
+        while queue and resolved_refs < 12 and used_chars < max_chars:
+            key, depth = queue.pop(0)
+            if key in seen:
+                continue
+            item = label_map.get(key)
+            if not item:
+                continue
+            seen.add(key)
+            rel_f = str(item.get("file") or current_file)
+            ln = int(item.get("line") or 1)
+            title = str(item.get("title") or item.get("kind") or key)
+            snip = _read_full_label_block(
+                project_dir, rel_f, ln, current_file, current_source, max_chars=950
+            ) or str(item.get("preview_tex") or "")
+            if not snip.strip():
+                continue
+            entry = f"- **[{rel_f}:L{ln}] {title}** (`\\label{{{key}}}`):\n```latex\n{snip}\n```"
+            if used_chars + len(entry) > max_chars and resolved_refs > 0:
+                break
+            blocks.append(entry)
+            used_chars += len(entry) + 1
+            resolved_refs += 1
+
+            # 1-hop transitive dependency resolution (e.g., Proof -> Lemma -> Assumption)
+            if depth == 0:
+                for sub_ref in _extract_refs(snip):
+                    if sub_ref not in seen:
+                        queue.append((sub_ref, 1))
+
+    if cite_keys and used_chars < max_chars:
+        try:
+            bib_info = list_project_bib_entries(project_dir, main_file)
+            bib_map = {str(e.get("key") or ""): e for e in (bib_info.get("entries") or []) if e.get("key")}
+        except Exception:
+            bib_map = {}
+        cite_lines: List[str] = []
+        for ck in cite_keys[:10]:
+            ent = bib_map.get(ck)
+            if not ent:
+                continue
+            line = f"- `\\cite{{{ck}}}`: {str(ent.get('title') or '')[:110]} ({ent.get('year') or ''}, {ent.get('venue') or ''})"
+            if used_chars + len(line) > max_chars and resolved_cites > 0:
+                break
+            cite_lines.append(line)
+            used_chars += len(line) + 1
+            resolved_cites += 1
+        if cite_lines:
+            blocks.append("引用文献条目：\n" + "\n".join(cite_lines))
+
+    return "\n\n".join(blocks), {"refs": resolved_refs, "cites": resolved_cites}
+
+
+def parse_tool_calls(text: str) -> List[Dict[str, object]]:
+    """Parse autonomous `<hachimitex_tool name="..." ... />` calls emitted by the model (max 4 per round)."""
+    calls: List[Dict[str, object]] = []
+    for m in _TOOL_CALL_RE.finditer(text or ""):
+        attrs = {k.lower(): v for k, v in _ATTR_RE.findall(m.group(1) or "")}
+        body = (m.group(2) or "").strip()
+        if body.startswith("{") and body.endswith("}"):
+            try:
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    for k, v in parsed.items():
+                        attrs.setdefault(str(k).lower(), str(v))
+            except Exception:
+                pass
+        name = str(attrs.pop("name", "") or "").strip().lower()
+        if name:
+            calls.append({"name": name, "args": attrs})
+        if len(calls) >= 4:
+            break
+    return calls
+
+
+def execute_agent_tool(
+    tool_name: str,
+    args: Dict[str, str],
+    project_dir: Path,
+    main_file: str,
+    current_file: str,
+    current_source: str,
+    verified_keys: Optional[Set[str]] = None,
+) -> Dict[str, object]:
+    """Execute one local read-only/literature research tool safely inside `project_dir`."""
+    tname = (tool_name or "").strip().lower()
+    root = project_dir.resolve() if project_dir.is_dir() else None
+
+    def _safe_read_file(rel: str) -> Tuple[Optional[str], str]:
+        clean = str(rel or "").strip().replace("\\", "/").lstrip("/")
+        if not clean:
+            clean = current_file
+        if clean == current_file and current_source:
+            return current_source, clean
+        if not root or ".." in Path(clean).parts:
+            return None, clean
+        cand = (root / clean).resolve()
+        if root not in cand.parents and cand != root:
+            return None, clean
+        if not cand.is_file():
+            return None, clean
+        try:
+            return cand.read_text(encoding="utf-8", errors="replace"), clean
+        except OSError:
+            return None, clean
+
+    if tname == "lookup_label":
+        q = str(args.get("label") or args.get("query") or "").strip()
+        if not q:
+            return {"title": "查阅标签", "output": "错误：缺少 label 参数。", "papers": []}
+        if not root:
+            return {"title": f"查阅标签 {q}", "output": "当前项目目录不可用。", "papers": []}
+        midx = scan_project_math_index(project_dir, main_file=main_file, active_file=current_file, active_source=current_source)
+        labels = midx.get("labels") or []
+        exact = [it for it in labels if str(it.get("key") or "").lower() == q.lower()]
+        matches = exact or [
+            it
+            for it in labels
+            if q.lower() in str(it.get("key") or "").lower() or q.lower() in str(it.get("title") or "").lower()
+        ]
+        if not matches:
+            avail = ", ".join(str(it.get("key")) for it in labels[:25])
+            return {
+                "title": f"查阅标签 {q}（未找到）",
+                "output": f"未在项目中找到标签 `{q}`。当前项目已有标签：{avail or '无'}",
+                "papers": [],
+            }
+        parts: List[str] = []
+        for it in matches[:3]:
+            rf = str(it.get("file") or current_file)
+            ln = int(it.get("line") or 1)
+            key = str(it.get("key") or "")
+            blk = _read_full_label_block(project_dir, rf, ln, current_file, current_source, max_chars=2400) or str(it.get("preview_tex") or "")
+            parts.append(f"[{rf}:L{ln}] {it.get('title') or key} (\\label{{{key}}}):\n```latex\n{blk}\n```")
+        return {
+            "title": f"自主查阅标签 {matches[0].get('key')}（{matches[0].get('file')}:L{matches[0].get('line')}）",
+            "output": "\n\n".join(parts),
+            "papers": [],
+        }
+
+    if tname == "read_section":
+        req_file = str(args.get("file") or current_file).strip() or current_file
+        sec_q = str(args.get("section") or args.get("query") or "current").strip()
+        src, clean_f = _safe_read_file(req_file)
+        if src is None:
+            return {"title": f"读取章节 {req_file}", "output": f"找不到文件 `{req_file}`。", "papers": []}
+        if sec_q.lower() in {"preamble", "导言区", "header"}:
+            m_doc = re.search(r"\\begin\{document\}", src)
+            pre = src[: m_doc.start()] if m_doc else src[:5000]
+            return {
+                "title": f"自主读取 {clean_f} · 导言区",
+                "output": f"[{clean_f} Preamble]\n```latex\n{pre[:6000]}\n```",
+                "papers": [],
+            }
+        found = find_section_by_query(src, sec_q, cursor_line=1)
+        if not found:
+            secs = list_document_sections(src)
+            avail = ", ".join(f"{s['number']} {s['title']}".strip() for s in secs[:20])
+            return {
+                "title": f"读取章节 {clean_f} · {sec_q}（未匹配）",
+                "output": f"在 `{clean_f}` 中未找到章节 `{sec_q}`。该文件包含章节：{avail or '无章节标题（以下为文件前 4000 字符）'}\n\n"
+                + ("" if avail else f"```latex\n{src[:4000]}\n```"),
+                "papers": [],
+            }
+        txt = str(found["text"])[:8000]
+        return {
+            "title": f"自主精读 {clean_f} · {found['title']} (L{found['start_line']}–L{found['end_line']})",
+            "output": f"[{clean_f} · {found['title']} (L{found['start_line']}–L{found['end_line']})]\n```latex\n{txt}\n```",
+            "papers": [],
+        }
+
+    if tname == "search_project":
+        q = str(args.get("query") or args.get("pattern") or "").strip()
+        only_file = str(args.get("file") or "").strip().replace("\\", "/").lstrip("/")
+        if not q:
+            return {"title": "全项目检索", "output": "错误：缺少 query 参数。", "papers": []}
+        if not root:
+            return {"title": f"全项目检索 {q}", "output": "当前项目目录不可用。", "papers": []}
+        hits: List[str] = []
+        try:
+            rx = re.compile(q, flags=re.IGNORECASE)
+        except re.error:
+            rx = re.compile(re.escape(q), flags=re.IGNORECASE)
+        for ext in ("*.tex", "*.sty", "*.bib"):
+            for fp in sorted(root.rglob(ext)):
+                rel = str(fp.relative_to(root)).replace("\\", "/")
+                if any(part.startswith(".") or part == "_build" for part in Path(rel).parts):
+                    continue
+                if only_file and rel != only_file:
+                    continue
+                txt = current_source if (rel == current_file and current_source) else fp.read_text(encoding="utf-8", errors="replace")
+                lines = txt.splitlines()
+                for i, ln_text in enumerate(lines):
+                    if rx.search(ln_text):
+                        ctx_lo = max(0, i - 1)
+                        ctx_hi = min(len(lines), i + 2)
+                        snip = "\n".join(f"  L{k + 1}: {lines[k]}" for k in range(ctx_lo, ctx_hi))
+                        hits.append(f"- `{rel}:L{i + 1}`\n{snip}")
+                        if len(hits) >= 15:
+                            break
+                if len(hits) >= 15:
+                    break
+            if len(hits) >= 15:
+                break
+        if not hits:
+            return {"title": f"全项目检索 `{q}`（0 命中）", "output": f"全项目未检索到与 `{q}` 匹配的行。", "papers": []}
+        return {
+            "title": f"全项目检索 `{q}`（命中 {len(hits)} 处）",
+            "output": "\n".join(hits)[:5500],
+            "papers": [],
+        }
+
+    if tname == "list_project_structure":
+        if not root:
+            return {"title": "查看项目结构", "output": "当前项目目录不可用。", "papers": []}
+        out_lines: List[str] = []
+        for fp in sorted(root.rglob("*")):
+            if not fp.is_file():
+                continue
+            rel = str(fp.relative_to(root)).replace("\\", "/")
+            if any(part.startswith(".") or part == "_build" for part in Path(rel).parts):
+                continue
+            if fp.suffix.lower() not in {".tex", ".sty", ".cls", ".bib"}:
+                continue
+            if fp.suffix.lower() == ".tex":
+                txt = current_source if (rel == current_file and current_source) else fp.read_text(encoding="utf-8", errors="replace")
+                secs = list_document_sections(txt)
+                sec_summary = " / ".join(f"{s['number']} {s['title']}".strip() for s in secs[:12])
+                out_lines.append(f"- `{rel}`" + (f" → 章节：{sec_summary}" if sec_summary else ""))
+            else:
+                out_lines.append(f"- `{rel}`")
+        try:
+            midx = scan_project_math_index(project_dir, main_file=main_file, active_file=current_file, active_source=current_source)
+            thms = midx.get("theorems") or []
+            if thms:
+                out_lines.append("\n定理/引理索引：")
+                for t in thms[:30]:
+                    out_lines.append(
+                        f"- [{t.get('file')}:L{t.get('line')}] {t.get('title')}"
+                        + (f" (\\label{{{t.get('label')}}})" if t.get("label") else "")
+                    )
+        except Exception:
+            pass
+        return {
+            "title": "自主盘点全项目文件与定理结构",
+            "output": "\n".join(out_lines)[:5500] or "项目暂无 .tex 文件。",
+            "papers": [],
+        }
+
+    if tname == "search_papers":
+        q = str(args.get("query") or "").strip()
+        try:
+            lim = max(1, min(5, int(args.get("limit") or 4)))
+        except ValueError:
+            lim = 4
+        if not q:
+            return {"title": "检索真实文献", "output": "错误：缺少 query 参数。", "papers": []}
+        try:
+            sres = search_papers(q, source="all", limit=lim)
+        except Exception as exc:
+            return {"title": f"检索文献 `{q}` 失败", "output": f"文献检索失败：{exc}", "papers": []}
+        papers_out: List[Dict[str, object]] = []
+        lines_out: List[str] = []
+        for p in (sres.get("results") or [])[:lim]:
+            real_key = str(p.get("cite_key") or "")
+            added = False
+            bib_f = "refs.bib"
+            if p.get("bibtex") and root:
+                add_r = add_bibtex_entry_to_project(
+                    project_dir,
+                    bibtex=str(p["bibtex"]),
+                    main_file=main_file,
+                    title=str(p.get("title") or ""),
+                    doi=str(p.get("doi") or ""),
+                )
+                real_key = str(add_r.get("cite_key") or real_key)
+                added = bool(add_r.get("added"))
+                bib_f = str(add_r.get("bib_file") or "refs.bib")
+            if real_key and verified_keys is not None:
+                verified_keys.add(real_key)
+            papers_out.append(
+                {
+                    "cite_key": real_key,
+                    "title": p.get("title"),
+                    "authors": (p.get("authors") or [])[:4],
+                    "year": p.get("year"),
+                    "venue": p.get("venue"),
+                    "doi": p.get("doi"),
+                    "url": p.get("url"),
+                    "bib_file": bib_f,
+                    "added_to_bib": added,
+                }
+            )
+            lines_out.append(
+                f"- `\\cite{{{real_key}}}`: \"{p.get('title', '')}\" by {', '.join((p.get('authors') or [])[:3])} ({p.get('year', '')}, {p.get('venue', '')})"
+            )
+        return {
+            "title": f"自主检索并写入 {len(papers_out)} 篇真实文献（{q}）",
+            "output": "\n".join(lines_out) if lines_out else f"未检索到与 `{q}` 相关的文献。",
+            "papers": papers_out,
+        }
+
+    return {"title": f"未知工具 {tname}", "output": f"不支持的工具名称：`{tname}`。", "papers": []}
+
+
+def precheck_patch(
+    orig_source: str,
+    patch: Dict[str, object],
+    project_dir: Optional[Path] = None,
+    main_file: str = "main.tex",
+) -> Dict[str, object]:
+    """Run fast in-memory patch application + AST/linter syntax & cross-file label verification."""
+    search_txt = str(patch.get("search") or "")
+    replace_txt = str(patch.get("replace") or "")
+    target_file = str(patch.get("file") or main_file)
+
+    candidate, ok, match_mode = apply_patch_to_text(orig_source, search_txt, replace_txt)
+    if not ok:
+        return {
+            "ok": False,
+            "match_mode": match_mode,
+            "issues": [f"补丁待替换片段未能在 {target_file} 中精确命中，无法安全应用"],
+            "warnings": [],
+            "auto_repaired": False,
+        }
+
+    if not target_file.endswith(".tex"):
+        return {"ok": True, "match_mode": match_mode, "issues": [], "warnings": [], "auto_repaired": False}
+
+    issues: List[str] = []
+    warnings: List[str] = []
+    try:
+        before_lint = lint_latex(orig_source, project_dir=project_dir)
+        after_lint = lint_latex(candidate, project_dir=project_dir)
+
+        def _err_counts(lint_res: Dict[str, object]) -> Dict[Tuple[str, str], int]:
+            cnts: Dict[Tuple[str, str], int] = {}
+            for d in lint_res.get("diagnostics") or []:
+                if str(d.get("severity")) == "error":
+                    k = (str(d.get("code") or ""), str(d.get("message") or ""))
+                    cnts[k] = cnts.get(k, 0) + 1
+            return cnts
+
+        b_errs = _err_counts(before_lint)
+        a_errs = _err_counts(after_lint)
+        for (code, msg), cnt in a_errs.items():
+            if cnt > b_errs.get((code, msg), 0):
+                # Find line number in after_lint for helpful repair context
+                ln = next(
+                    (
+                        d.get("line")
+                        for d in (after_lint.get("diagnostics") or [])
+                        if d.get("code") == code and d.get("message") == msg
+                    ),
+                    "?",
+                )
+                issues.append(f"[L{ln} {code}] {msg}")
+
+        # Report newly required packages as warnings (not hard syntax errors since Hachimitex can auto-inject them)
+        b_pkgs = {str(m.get("package") or "") for m in ((before_lint.get("packages") or {}).get("missing") or [])}
+        a_pkgs = {str(m.get("package") or "") for m in ((after_lint.get("packages") or {}).get("missing") or [])}
+        new_pkgs = sorted(p for p in (a_pkgs - b_pkgs) if p)
+        if new_pkgs:
+            warnings.append(f"补丁使用了尚未引入的宏包：{', '.join(new_pkgs)}（编译时将自动补全）")
+
+        # Cross-file check for newly introduced broken \ref / \eqref targets
+        if project_dir and project_dir.is_dir():
+            midx = scan_project_math_index(
+                project_dir, main_file=main_file, active_file=target_file, active_source=candidate
+            )
+            all_labels = {str(it.get("key") or "") for it in (midx.get("labels") or [])}
+            old_refs = {k.strip() for m in _REF_KEY_RE.finditer(orig_source) for k in m.group(1).split(",") if k.strip()}
+            new_refs = {k.strip() for m in _REF_KEY_RE.finditer(candidate) for k in m.group(1).split(",") if k.strip()}
+            missing_refs = sorted(r for r in (new_refs - old_refs) if r not in all_labels)
+            if missing_refs:
+                warnings.append(f"补丁引用了项目中尚未定义的标签：{', '.join(missing_refs[:5])}")
+    except Exception:
+        pass
+
+    return {
+        "ok": len(issues) == 0,
+        "match_mode": match_mode,
+        "issues": issues,
+        "warnings": warnings,
+        "auto_repaired": False,
+    }
+
+
 def build_agent_context(
     project_dir: Path,
     main_file: str,
@@ -312,13 +904,21 @@ def build_agent_context(
     raw_log: str = "",
     extra_files: Optional[List[str]] = None,
     mode: str = "chat",
+    project_rules: str = "",
 ) -> Tuple[str, Dict[str, object]]:
-    """Build compact, targeted context blocks for `@selection`, `@section`, `@errors`, `@bib`, `@file`, `@subfiles`, and custom macros."""
+    """Build compact, targeted context blocks for `@selection`, `@section`, auto dependency chains, `@errors`, `@bib`, `@file`, `@subfiles`, project rules, and custom macros."""
     ctx_set = {str(c).strip().lower() for c in (contexts or [])}
     blocks: List[str] = []
     meta_parts: List[Dict[str, object]] = []
+    focal_pieces: List[str] = []
 
-    # 0. Automatically inject author's custom macros (~80 tokens) so AI never breaks paper notation!
+    # 0a. Inject per-project persistent AI writing rules / memory (~100-250 tokens)
+    if project_rules and project_rules.strip():
+        rules_clean = project_rules.strip()[:2500]
+        blocks.append(f"### [本项目专属写作规范与记忆（务必严格遵守）]\n{rules_clean}")
+        meta_parts.append({"id": "rules", "label": "项目规则", "tokens": estimate_tokens(rules_clean)})
+
+    # 0b. Automatically inject author's custom macros (~80 tokens) so AI never breaks paper notation!
     if ctx_set & {"selection", "section", "file"} or extra_files or mode == "rebuttal":
         macros_txt = extract_project_custom_macros(project_dir, main_file, current_file, current_source)
         if macros_txt:
@@ -327,6 +927,7 @@ def build_agent_context(
 
     if "selection" in ctx_set and selection.strip():
         sel_txt = selection[:6000]
+        focal_pieces.append(sel_txt)
         blocks.append(f"### [@当前选区 — {current_file} 附近 L{cursor_line}]\n```latex\n{sel_txt}\n```")
         meta_parts.append({"id": "selection", "label": "@当前选区", "tokens": estimate_tokens(sel_txt)})
 
@@ -334,10 +935,32 @@ def build_agent_context(
         sec = extract_current_section(current_source, cursor_line)
         sec_txt = str(sec["text"])
         if sec_txt.strip():
+            focal_pieces.append(sec_txt)
             blocks.append(
                 f"### [@当前章节 — {current_file} · {sec['title']} (L{sec['start_line']}–L{sec['end_line']})]\n```latex\n{sec_txt}\n```"
             )
             meta_parts.append({"id": "section", "label": f"@当前章节({sec['title']})", "tokens": estimate_tokens(sec_txt)})
+
+    # 0c. Auto-resolve upstream \ref / \eqref / \cref / \cite dependency chain referenced by active selection/section!
+    if focal_pieces and "file" not in ctx_set:
+        dep_txt, dep_counts = resolve_dependency_chain_context(
+            project_dir=project_dir,
+            main_file=main_file,
+            current_file=current_file,
+            current_source=current_source,
+            focal_text="\n".join(focal_pieces),
+            include_cites=("bib" not in ctx_set),
+        )
+        if dep_txt.strip():
+            blocks.append(f"### [自动追踪的引用链上下文（本节引用的上游定理 / 公式 / 文献定义）]\n{dep_txt}")
+            lbl_bits: List[str] = []
+            if dep_counts.get("refs"):
+                lbl_bits.append(f"{dep_counts['refs']}引用")
+            if dep_counts.get("cites"):
+                lbl_bits.append(f"{dep_counts['cites']}文献")
+            meta_parts.append(
+                {"id": "dep_chain", "label": f"引用链({'/'.join(lbl_bits)})", "tokens": estimate_tokens(dep_txt)}
+            )
 
     if current_file.endswith(".tex") and current_source.strip():
         secs = list_document_sections(current_source)
@@ -672,7 +1295,18 @@ def _agent_system_prompt(
     research_mode: bool = False,
     verified_keys: Optional[List[str]] = None,
     rebuttal_mode: bool = False,
+    enable_tools: bool = True,
 ) -> str:
+    tool_rules = """
+【自主调研工具（仅在当前上下文缺少关键信息时按需调用；若信息已充足请直接作答，切勿无谓调用）】
+如果回答或修改需要查阅其他章节、跨文件被引用的引理/公式原文、检索全论文某符号的用法，或需要检索真实文献写入 `.bib`，你可以输出 1–3 个如下自闭合标签并**立即停止本轮输出**，系统会自动执行并将真实结果返回给你：
+- `<hachimitex_tool name="lookup_label" label="标签名（如 lem:energy）" />` — 跨文件调出对应定理/引理/公式完整源码
+- `<hachimitex_tool name="read_section" file="文件名（如 sections/prelim.tex）" section="章节名/编号或 preamble" />` — 精读任意文件指定章节或导言区
+- `<hachimitex_tool name="search_project" query="符号或关键词" />` — 全项目检索某符号/假设/宏的全部出现位置
+- `<hachimitex_tool name="list_project_structure" />` — 盘点多文件项目的全部 .tex 章节与定理索引
+- `<hachimitex_tool name="search_papers" query="English academic search query" limit="4" />` — 真实检索 DBLP/arXiv/Crossref 文献并写入 `.bib`（严禁凭记忆编造引用）
+""".strip() if enable_tools else ""
+
     patch_rules = f"""
 当你需要对用户的 LaTeX 代码提出修改、改写、补全或插入代码时，**务必**使用下面的两种精确补丁格式之一（前端会自动渲染为「红删绿增 Diff 卡片」供用户一键替换并重编）：
 
@@ -696,9 +1330,11 @@ def _agent_system_prompt(
 规则：
 1. 先用简洁清晰的中文说明修改思路，再给出 `<hachimitex_patch>` 块，并**务必闭合** `</hachimitex_patch>`。
 2. 当用户要求替换整节内容（尤其是贴了新代码让你替换某节）时，**必须使用【方式 A · `section="..."` + `<<<REPLACE_SECTION`】**，直接输出新节内容，绝不要因原文较长而拒绝或试图在 SEARCH 中重复整节旧代码。
-3. 严禁破坏原有数学公式、`\label{{}}`、`\ref{{}}` 与宏包结构；如果上下文提供了「本项目导言区自定义宏」，写作时请优先沿用作者已定义的宏记号；多文件项目可通过 `file="sections/xxx.tex"` 指向对应子文件。
+3. 严禁破坏原有数学公式、`\label{{}}`、`\ref{{}}` 与宏包结构；如果上下文提供了「本项目导言区自定义宏」或「本项目专属写作规范与记忆」，写作时必须严格遵守；多文件项目可通过 `file="sections/xxx.tex"` 指向对应子文件。
 4. 若用户在问概念/审稿意见而非改代码，直接回答即可，不必强行输出补丁。
 """.strip()
+
+    extra_block = (tool_rules + "\n\n" + patch_rules) if tool_rules else patch_rules
 
     if rebuttal_mode:
         return (
@@ -710,7 +1346,7 @@ def _agent_system_prompt(
             "   - 若需要修改论文正文或补充引理/注记，直接输出精确的 `<hachimitex_patch>` 补丁卡片供作者一键应用。\n"
             "2. **若用户要求模拟审稿 / 挑刺 / 找漏洞**：\n"
             "   - 按「Major Concerns（逻辑跳跃、隐含正则性/边界假设、潜在反例、收敛条件）」与「Minor Comments（记号冲突、引用笔误、表述清晰度）」逐条输出可落地的审稿报告，并对明显笔误附带 `<hachimitex_patch>` 修复补丁。\n\n"
-            + patch_rules
+            + extra_block
         )
 
     if research_mode and verified_keys is not None:
@@ -721,13 +1357,13 @@ def _agent_system_prompt(
             f"**绝对禁令（Anti-Hallucination Rule）**：你在正文和补丁中**只能**使用以下真实已验证的 cite key：{key_list}。\n"
             "**严禁凭记忆编造任何未出现在上述列表中的论文、作者、年份或 `\\cite{{...}}` key！**\n"
             "请结合这些真实论文，撰写学术严谨、逻辑连贯的文献综述 / Introduction 背景段落，并通过 `<hachimitex_patch>` 输出可直接替换/插入的 LaTeX 补丁。\n\n"
-            + patch_rules
+            + extra_block
         )
 
     return (
         "你是 Hachimitex 内置的数学与学术 LaTeX 科研助手，精通纯数学与应用数学论文写作（Elsevier / Springer / AMS / SIAM / 中文数学期刊与硕博论文），擅长检查定理证明逻辑严密性与符号一致性、补全数学推导与不等式放缩、规范 `amsthm`/`amsmath`/`align` 排版及 TeX 报错修复。\n"
         "请用简洁、严谨、直接的中文回复（代码与英文论文正文保持顶级数学期刊风格，严格保护已有记号、公式编号、`\eqref{{}}` 与 `\cite{{}}`）。\n\n"
-        + patch_rules
+        + extra_block
     )
 
 
@@ -836,6 +1472,9 @@ def stream_agent_turn(
     raw_log: str = "",
     images: Optional[List[Dict[str, str]]] = None,
     extra_files: Optional[List[str]] = None,
+    project_rules: str = "",
+    enable_tools: bool = True,
+    verify_patches: bool = True,
 ) -> Iterator[Dict[str, object]]:
     """Generator yielding structured SSE events for the AI Agent Drawer."""
     t0 = time.time()
@@ -846,7 +1485,7 @@ def stream_agent_turn(
             user_prompt = str(m.get("content", "")).strip()
             break
 
-    # 1. Build compact targeted context (with custom macros, section outline, and optional @subfiles!)
+    # 1. Build compact targeted context (with project rules, custom macros, auto dependency chain, section outline, and @subfiles!)
     ctx_block, ctx_meta = build_agent_context(
         project_dir=project_dir,
         main_file=main_file,
@@ -859,6 +1498,7 @@ def stream_agent_turn(
         raw_log=raw_log,
         extra_files=extra_files,
         mode=mode,
+        project_rules=project_rules,
     )
     yield {"event": "context", "data": ctx_meta}
 
@@ -946,6 +1586,7 @@ def stream_agent_turn(
         research_mode=research_mode,
         verified_keys=sorted(verified_keys) if research_mode else None,
         rebuttal_mode=rebuttal_mode,
+        enable_tools=bool(enable_tools and project_dir.is_dir()),
     )
     trimmed_history = list(messages or [])[-8:]
     api_messages: List[Dict[str, str]] = []
@@ -956,64 +1597,367 @@ def stream_agent_turn(
             content = f"{ctx_block}\n\n---\n用户请求：\n{content}"
         api_messages.append({"role": role, "content": content})
 
-    # 4. Stream from bound LLM (forwarding both content delta & reasoning stream!)
+    # 4. Autonomous Multi-Step Tool-Use Loop (up to MAX_AGENT_TOOL_ROUNDS = 4) + Live Streaming!
     full_chunks: List[str] = []
     reasoning_chunks: List[str] = []
     usage_info: Dict[str, object] = {}
-    try:
-        for kind, payload in client.chat_messages_stream(sys_prompt, api_messages, images=images):
-            if kind == "reasoning":
-                r_piece = str(payload)
-                reasoning_chunks.append(r_piece)
-                yield {"event": "reasoning", "data": {"text": r_piece}}
-            elif kind == "delta":
-                piece = str(payload)
-                full_chunks.append(piece)
-                yield {"event": "delta", "data": {"text": piece}}
-            elif kind == "usage" and isinstance(payload, dict):
-                usage_info = payload
-    except RuntimeError as exc:
-        if str(exc) == "DEMO_MODE":
-            demo_txt = _demo_agent_reply(
-                prompt=user_prompt,
-                current_file=current_file,
-                selection=selection,
-                current_source=current_source,
-                research_mode=research_mode,
-                verified_papers=verified_papers,
-                has_images=bool(images),
-                rebuttal_mode=rebuttal_mode,
-            )
-            # Emit smoothly in small chunks so UX feels responsive
-            step = 24
-            for i in range(0, len(demo_txt), step):
-                chunk = demo_txt[i : i + step]
-                full_chunks.append(chunk)
-                yield {"event": "delta", "data": {"text": chunk}}
-            usage_info = {
-                "prompt_tokens": estimate_tokens(ctx_block + user_prompt),
-                "completion_tokens": estimate_tokens(demo_txt),
-                "total_tokens": estimate_tokens(ctx_block + user_prompt) + estimate_tokens(demo_txt),
-                "estimated": True,
-                "mode": "offline-demo",
-            }
-        else:
-            yield {"event": "error", "data": {"error": str(exc)}}
-            return
+    demo_used = False
+    tool_rounds_used = 0
+    tool_calls_used = 0
+    total_p_tok = 0
+    total_c_tok = 0
+    any_est = False
+    loop_messages = list(api_messages)
+    last_round_usage: Dict[str, object] = {}
 
-    full_reply = "".join(full_chunks)
+    while True:
+        round_chunks: List[str] = []
+        last_round_usage = {}
+        try:
+            for kind, payload in client.chat_messages_stream(
+                sys_prompt,
+                loop_messages,
+                images=images if tool_rounds_used == 0 else None,
+            ):
+                if kind == "reasoning":
+                    r_piece = str(payload)
+                    reasoning_chunks.append(r_piece)
+                    yield {"event": "reasoning", "data": {"text": r_piece}}
+                elif kind == "delta":
+                    piece = str(payload)
+                    round_chunks.append(piece)
+                    yield {"event": "delta", "data": {"text": piece}}
+                elif kind == "usage" and isinstance(payload, dict):
+                    last_round_usage = dict(payload)
+        except RuntimeError as exc:
+            if str(exc) == "DEMO_MODE":
+                demo_used = True
+                demo_txt = _demo_agent_reply(
+                    prompt=user_prompt,
+                    current_file=current_file,
+                    selection=selection,
+                    current_source=current_source,
+                    research_mode=research_mode,
+                    verified_papers=verified_papers,
+                    has_images=bool(images),
+                    rebuttal_mode=rebuttal_mode,
+                )
+                step = 24
+                for i in range(0, len(demo_txt), step):
+                    chunk = demo_txt[i : i + step]
+                    round_chunks.append(chunk)
+                    yield {"event": "delta", "data": {"text": chunk}}
+                last_round_usage = {
+                    "prompt_tokens": estimate_tokens(ctx_block + user_prompt),
+                    "completion_tokens": estimate_tokens(demo_txt),
+                    "total_tokens": estimate_tokens(ctx_block + user_prompt) + estimate_tokens(demo_txt),
+                    "estimated": True,
+                    "mode": "offline-demo",
+                }
+            else:
+                yield {"event": "error", "data": {"error": str(exc)}}
+                return
+
+        total_p_tok += int(last_round_usage.get("prompt_tokens") or 0)
+        total_c_tok += int(last_round_usage.get("completion_tokens") or 0)
+        any_est = any_est or bool(last_round_usage.get("estimated"))
+        round_text = "".join(round_chunks)
+
+        # Check if model requested local autonomous research tools (only when real LLM & budget remains)
+        requested_tools = (
+            parse_tool_calls(round_text)
+            if (not demo_used and enable_tools and tool_rounds_used < MAX_AGENT_TOOL_ROUNDS and project_dir.is_dir())
+            else []
+        )
+        if requested_tools:
+            tool_rounds_used += 1
+            tool_outputs: List[str] = []
+            for tc in requested_tools:
+                tool_calls_used += 1
+                t_name = str(tc["name"])
+                t_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                arg_preview = " ".join(f"{k}={v}" for k, v in list(t_args.items())[:2])
+                yield {
+                    "event": "tool_start",
+                    "data": {
+                        "tool": f"agent_{t_name}",
+                        "title": f"正在自主调用工具 {t_name}" + (f"（{arg_preview[:60]}）" if arg_preview else "") + "…",
+                    },
+                }
+                tres = execute_agent_tool(
+                    tool_name=t_name,
+                    args={str(k): str(v) for k, v in t_args.items()},
+                    project_dir=project_dir,
+                    main_file=main_file,
+                    current_file=current_file,
+                    current_source=current_source,
+                    verified_keys=verified_keys,
+                )
+                found_papers = tres.get("papers") if isinstance(tres.get("papers"), list) else []
+                if found_papers:
+                    verified_papers.extend(found_papers)
+                yield {
+                    "event": "tool_done",
+                    "data": {
+                        "tool": f"agent_{t_name}",
+                        "title": str(tres.get("title") or t_name),
+                        "papers": found_papers,
+                    },
+                }
+                tool_outputs.append(f"### 工具 `{t_name}` 返回结果\n{tres.get('output') or ''}")
+
+            loop_messages = loop_messages + [
+                {"role": "assistant", "content": round_text},
+                {
+                    "role": "user",
+                    "content": (
+                        "以下是你调用本地工具获取到的真实项目数据，请基于这些结果继续回答或给出 `<hachimitex_patch>`（如仍缺信息可再调工具，否则直接作答）：\n\n"
+                        + "\n\n".join(tool_outputs)
+                    ),
+                },
+            ]
+            # Clear intermediate tool-call-only text from live bubble before streaming final answer
+            yield {"event": "clear_stream_prose", "data": {}}
+            continue
+
+        full_chunks = round_chunks
+        usage_info = dict(last_round_usage)
+        break
+
+    full_reply = _TOOL_CALL_RE.sub("", "".join(full_chunks)).strip() if tool_rounds_used > 0 else "".join(full_chunks)
+    continuation_rounds = 0
+
+    # 4b. Seamless multi-round auto-continuation (up to MAX_CONTINUATION_ROUNDS = 3)
+    if not demo_used and full_reply.strip():
+        unclosed_now = detect_unclosed_patch(full_reply)
+        hit_len_now = bool(usage_info.get("truncated"))
+
+        while continuation_rounds < MAX_CONTINUATION_ROUNDS and (unclosed_now is not None or hit_len_now):
+            continuation_rounds += 1
+            inside_patch = unclosed_now is not None
+            reason_txt = "补丁尚未闭合" if inside_patch else "回复达到单次输出上限"
+            yield {
+                "event": "tool_start",
+                "data": {
+                    "tool": "auto_continue",
+                    "round": continuation_rounds,
+                    "max_rounds": MAX_CONTINUATION_ROUNDS,
+                    "title": f"检测到{reason_txt}，正在自动分段续写（第 {continuation_rounds}/{MAX_CONTINUATION_ROUNDS} 轮）…",
+                },
+            }
+
+            cont_messages = list(loop_messages) + [
+                {"role": "assistant", "content": full_reply[-48000:]},
+                {"role": "user", "content": _build_continuation_prompt(full_reply, inside_patch=inside_patch)},
+            ]
+
+            round_raw_chunks: List[str] = []
+            round_usage: Dict[str, object] = {}
+            head_buf = ""
+            head_flushed = False
+            stripped_fence_round = False
+            added_chunks: List[str] = []
+
+            try:
+                for kind, payload in client.chat_messages_stream(sys_prompt, cont_messages, images=None):
+                    if kind == "reasoning":
+                        r_piece = str(payload)
+                        reasoning_chunks.append(r_piece)
+                        yield {"event": "reasoning", "data": {"text": r_piece}}
+                    elif kind == "delta":
+                        piece = str(payload)
+                        round_raw_chunks.append(piece)
+                        if not head_flushed:
+                            head_buf += piece
+                            if len(head_buf) >= 240:
+                                cleaned_head, stripped_fence_round = _stitch_continuation(
+                                    full_reply, head_buf, inside_patch=inside_patch
+                                )
+                                head_flushed = True
+                                if cleaned_head:
+                                    added_chunks.append(cleaned_head)
+                                    yield {"event": "delta", "data": {"text": cleaned_head}}
+                        else:
+                            added_chunks.append(piece)
+                            yield {"event": "delta", "data": {"text": piece}}
+                    elif kind == "usage" and isinstance(payload, dict):
+                        round_usage = dict(payload)
+
+                if not head_flushed and head_buf:
+                    cleaned_head, stripped_fence_round = _stitch_continuation(
+                        full_reply, head_buf, inside_patch=inside_patch
+                    )
+                    if cleaned_head:
+                        added_chunks.append(cleaned_head)
+                        yield {"event": "delta", "data": {"text": cleaned_head}}
+            except Exception as cont_exc:
+                yield {
+                    "event": "tool_done",
+                    "data": {
+                        "tool": "auto_continue",
+                        "round": continuation_rounds,
+                        "title": f"第 {continuation_rounds} 轮自动续写遇到异常（{cont_exc}），已保留前面已生成内容",
+                        "papers": [],
+                    },
+                }
+                break
+
+            if round_usage:
+                total_p_tok += int(round_usage.get("prompt_tokens") or 0)
+                total_c_tok += int(round_usage.get("completion_tokens") or 0)
+                any_est = any_est or bool(round_usage.get("estimated"))
+
+            added_text = "".join(added_chunks)
+            if stripped_fence_round:
+                added_text = re.sub(r"\r?\n```\s*$", "", added_text)
+
+            if not added_text.strip():
+                yield {
+                    "event": "tool_done",
+                    "data": {
+                        "tool": "auto_continue",
+                        "round": continuation_rounds,
+                        "title": f"第 {continuation_rounds} 轮续写未产生新增内容，已结束续写",
+                        "papers": [],
+                    },
+                }
+                break
+
+            full_reply += added_text
+            unclosed_now = detect_unclosed_patch(full_reply)
+            hit_len_now = bool(round_usage.get("truncated"))
+
+            if unclosed_now is None and not hit_len_now:
+                done_msg = (
+                    f"已完成自动分段续写（第 {continuation_rounds}/{MAX_CONTINUATION_ROUNDS} 轮，补丁已完整闭合）"
+                    if inside_patch
+                    else f"已完成自动分段续写（第 {continuation_rounds}/{MAX_CONTINUATION_ROUNDS} 轮，输出已完整）"
+                )
+            elif continuation_rounds < MAX_CONTINUATION_ROUNDS:
+                done_msg = f"第 {continuation_rounds}/{MAX_CONTINUATION_ROUNDS} 轮续写已拼接（+{len(added_text)} 字符），继续下一轮…"
+            else:
+                done_msg = f"已完成全部 {MAX_CONTINUATION_ROUNDS} 轮自动续写（仍未完全闭合，已保留全部已生成代码）"
+
+            yield {
+                "event": "tool_done",
+                "data": {
+                    "tool": "auto_continue",
+                    "round": continuation_rounds,
+                    "title": done_msg,
+                    "papers": [],
+                },
+            }
+
+        usage_info["truncated"] = bool(unclosed_now is not None or hit_len_now)
+
     hallucinated_keys: List[str] = []
 
     # 5. Parse `<hachimitex_patch>` blocks (both SEARCH/REPLACE & REPLACE_SECTION) & detect truncated patches
+    source_cache: Dict[str, str] = {current_file: current_source}
+
+    def _source_for_file(rel: str) -> str:
+        if rel in source_cache:
+            return source_cache[rel]
+        if project_dir.is_dir():
+            cand = (project_dir / rel).resolve()
+            if project_dir.resolve() in cand.parents and cand.is_file():
+                try:
+                    source_cache[rel] = cand.read_text(encoding="utf-8", errors="replace")
+                    return source_cache[rel]
+                except OSError:
+                    pass
+        return current_source
+
     patches = parse_patches(
         full_reply,
         default_file=current_file,
-        source_by_file={current_file: current_source},
+        source_by_file=source_cache,
         project_dir=project_dir,
         cursor_line=cursor_line,
     )
     unclosed_patch = detect_unclosed_patch(full_reply)
-    if research_mode and verified_keys:
+
+    # 5b. Fast Patch Pre-Check + Silent 1-Round Auto-Repair (Feature 3)
+    patch_repaired = False
+    if patches and verify_patches:
+        failed_reports: List[str] = []
+        for idx, p in enumerate(patches):
+            p_file = str(p.get("file") or current_file)
+            chk = precheck_patch(_source_for_file(p_file), p, project_dir=project_dir, main_file=main_file)
+            p["precheck"] = chk
+            if not chk["ok"]:
+                failed_reports.append(f"补丁 #{idx + 1} ({p_file}): " + "; ".join(str(x) for x in chk["issues"]))
+
+        if failed_reports and not demo_used:
+            yield {
+                "event": "tool_start",
+                "data": {
+                    "tool": "patch_verify",
+                    "title": "补丁预检发现语法或匹配问题，正在自动静默自修…",
+                },
+            }
+            repair_prompt = (
+                "你刚才生成的 `<hachimitex_patch>` 在应用前预检未通过，检测到以下问题：\n"
+                + "\n".join(f"- {r}" for r in failed_reports)
+                + "\n\n请修复上述全部 LaTeX 语法/括号闭合/环境匹配或原文定位问题，仅重新输出修正后的完整 `<hachimitex_patch>` 块（确保闭合 `</hachimitex_patch>`）。"
+            )
+            repair_msgs = list(loop_messages) + [
+                {"role": "assistant", "content": full_reply[-32000:]},
+                {"role": "user", "content": repair_prompt},
+            ]
+            rep_chunks: List[str] = []
+            rep_usage: Dict[str, object] = {}
+            try:
+                for kind, payload in client.chat_messages_stream(sys_prompt, repair_msgs, images=None):
+                    if kind == "delta":
+                        rep_chunks.append(str(payload))
+                    elif kind == "usage" and isinstance(payload, dict):
+                        rep_usage = dict(payload)
+            except Exception:
+                rep_chunks = []
+            if rep_usage:
+                total_p_tok += int(rep_usage.get("prompt_tokens") or 0)
+                total_c_tok += int(rep_usage.get("completion_tokens") or 0)
+                any_est = any_est or bool(rep_usage.get("estimated"))
+
+            rep_text = "".join(rep_chunks)
+            rep_patches = parse_patches(
+                rep_text,
+                default_file=current_file,
+                source_by_file=source_cache,
+                project_dir=project_dir,
+                cursor_line=cursor_line,
+            )
+            if rep_patches:
+                orig_issue_cnt = sum(len((p.get("precheck") or {}).get("issues") or []) for p in patches)
+                rep_issue_cnt = 0
+                for rp in rep_patches:
+                    rchk = precheck_patch(
+                        _source_for_file(str(rp.get("file") or current_file)),
+                        rp,
+                        project_dir=project_dir,
+                        main_file=main_file,
+                    )
+                    if rchk["ok"]:
+                        rchk["auto_repaired"] = True
+                    rp["precheck"] = rchk
+                    rep_issue_cnt += len(rchk.get("issues") or [])
+                if rep_issue_cnt < orig_issue_cnt:
+                    patches = rep_patches
+                    patch_repaired = True
+
+            yield {
+                "event": "tool_done",
+                "data": {
+                    "tool": "patch_verify",
+                    "title": "补丁预检自修通过（已消除语法与匹配问题）"
+                    if patch_repaired
+                    else "补丁预检仍有待确认项，已在卡片上标出警告",
+                    "papers": [],
+                },
+            }
+
+    if (research_mode or tool_calls_used > 0) and verified_keys:
         for p in patches:
             cleaned_rep, removed = validate_citations_against_bib(str(p["replace"]), verified_keys)
             if removed:
@@ -1023,8 +1967,19 @@ def stream_agent_turn(
                 p["sanitized_citations"] = removed
 
     elapsed_ms = int((time.time() - t0) * 1000)
-    if usage_info:
-        usage_info["elapsed_ms"] = elapsed_ms
+    if total_p_tok > 0 or total_c_tok > 0 or usage_info:
+        usage_info = {
+            "prompt_tokens": total_p_tok if total_p_tok > 0 else int(usage_info.get("prompt_tokens") or 0),
+            "completion_tokens": total_c_tok if total_c_tok > 0 else int(usage_info.get("completion_tokens") or 0),
+            "total_tokens": (total_p_tok + total_c_tok) if (total_p_tok + total_c_tok) > 0 else int(usage_info.get("total_tokens") or 0),
+            "estimated": any_est,
+            "truncated": bool(unclosed_patch or usage_info.get("truncated")),
+            "continuation_rounds": continuation_rounds,
+            "tool_calls": tool_calls_used,
+            "patch_repaired": patch_repaired,
+            "mode": usage_info.get("mode", f"{llm_config.provider}:{llm_config.effective_model()}"),
+            "elapsed_ms": elapsed_ms,
+        }
         yield {"event": "usage", "data": usage_info}
 
     yield {
@@ -1035,6 +1990,9 @@ def stream_agent_turn(
             "patches": patches,
             "truncated_patch": unclosed_patch,
             "truncated": bool(unclosed_patch or usage_info.get("truncated")),
+            "continuation_rounds": continuation_rounds,
+            "tool_calls": tool_calls_used,
+            "patch_repaired": patch_repaired,
             "verified_papers": len(verified_papers),
             "hallucinated_keys_stripped": sorted(set(hallucinated_keys)),
             "usage": usage_info,
@@ -1050,8 +2008,9 @@ def stream_inline_edit(
     instruction: str,
     surrounding_context: str = "",
     custom_macros: str = "",
+    project_rules: str = "",
 ) -> Iterator[Dict[str, object]]:
-    """Streaming SSE `⌘I` inline edit with author's custom-macro awareness."""
+    """Streaming SSE `⌘I` inline edit with author's custom-macro & project-rules awareness."""
     t0 = time.time()
     client = LLMClient(llm_config)
     sys_prompt = (
@@ -1059,12 +2018,13 @@ def stream_inline_edit(
         "Rewrite ONLY the provided LaTeX selection according to the user's instruction.\n"
         "Rules:\n"
         "- Preserve mathematical rigor, notation consistency, valid LaTeX syntax, \\label{}, \\ref{}, \\eqref{}, and \\cite{} unless asked to modify them.\n"
-        "- Prefer the author's custom macros if provided.\n"
+        "- Prefer the author's custom macros and strictly obey any project writing rules if provided.\n"
         "- Output ONLY the replacement LaTeX snippet (NO markdown fences, NO commentary, NO preamble)."
     )
     user_prompt = (
         f"File: {current_file}\n"
         f"Instruction: {instruction}\n\n"
+        + (f"Project writing rules (must obey):\n{project_rules[:1400]}\n\n" if project_rules and project_rules.strip() else "")
         + (f"Author's custom macros (prefer reusing):\n{custom_macros[:1400]}\n\n" if custom_macros else "")
         + (f"Surrounding context (read-only reference):\n{surrounding_context[:1600]}\n\n" if surrounding_context else "")
         + f"Selection to rewrite:\n{selection}"
@@ -1073,15 +2033,46 @@ def stream_inline_edit(
     chunks: List[str] = []
     usage: Dict[str, object] = {}
     mode = "llm"
+    ie_msgs: List[Dict[str, str]] = [{"role": "user", "content": user_prompt}]
     try:
-        for kind, payload in client.chat_messages_stream(sys_prompt, [{"role": "user", "content": user_prompt}]):
+        for kind, payload in client.chat_messages_stream(sys_prompt, ie_msgs):
             if kind == "delta":
                 piece = str(payload)
                 chunks.append(piece)
                 yield {"event": "delta", "data": {"text": piece}}
             elif kind == "usage" and isinstance(payload, dict):
-                usage = payload
-        raw_out = "".join(chunks).strip()
+                usage = dict(payload)
+        raw_out = "".join(chunks)
+        # Auto-continue up to 3 rounds if a long inline rewrite was cut off by max_tokens
+        cont_r = 0
+        while cont_r < MAX_CONTINUATION_ROUNDS and bool(usage.get("truncated")) and raw_out.strip():
+            cont_r += 1
+            cont_msgs = ie_msgs + [
+                {"role": "assistant", "content": raw_out[-36000:]},
+                {"role": "user", "content": _build_continuation_prompt(raw_out, inside_patch=False)},
+            ]
+            c_buf: List[str] = []
+            c_usage: Dict[str, object] = {}
+            try:
+                for kind, payload in client.chat_messages_stream(sys_prompt, cont_msgs):
+                    if kind == "delta":
+                        c_buf.append(str(payload))
+                    elif kind == "usage" and isinstance(payload, dict):
+                        c_usage = dict(payload)
+            except Exception:
+                break
+            stitched, _ = _stitch_continuation(raw_out, "".join(c_buf), inside_patch=False)
+            if not stitched.strip():
+                break
+            raw_out += stitched
+            yield {"event": "delta", "data": {"text": stitched}}
+            usage["prompt_tokens"] = int(usage.get("prompt_tokens") or 0) + int(c_usage.get("prompt_tokens") or 0)
+            usage["completion_tokens"] = int(usage.get("completion_tokens") or 0) + int(c_usage.get("completion_tokens") or 0)
+            usage["total_tokens"] = int(usage["prompt_tokens"]) + int(usage["completion_tokens"])
+            usage["truncated"] = bool(c_usage.get("truncated"))
+            usage["continuation_rounds"] = cont_r
+
+        raw_out = raw_out.strip()
         revised = re.sub(r"^```(?:latex|tex)?\s*|\s*```$", "", raw_out, flags=re.IGNORECASE).strip()
         mode = str(usage.get("mode") or "llm")
     except RuntimeError as exc:
@@ -1136,6 +2127,7 @@ def run_inline_edit(
     instruction: str,
     surrounding_context: str = "",
     custom_macros: str = "",
+    project_rules: str = "",
 ) -> Dict[str, object]:
     """Synchronous `⌘I` inline edit wrapper returning original, revised, visual diff, and token usage."""
     final_res: Optional[Dict[str, object]] = None
@@ -1146,6 +2138,7 @@ def run_inline_edit(
         instruction=instruction,
         surrounding_context=surrounding_context,
         custom_macros=custom_macros,
+        project_rules=project_rules,
     ):
         if ev.get("event") == "error":
             err_data = ev.get("data") if isinstance(ev.get("data"), dict) else {}

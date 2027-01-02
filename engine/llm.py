@@ -483,6 +483,49 @@ class LLMClient:
         return bool(re.match(r"^o[134](?:$|[-.])", m))
 
     @staticmethod
+    def _recommended_max_output_tokens(provider: str, model: str, streaming: bool = True) -> Optional[int]:
+        """Return a generous, model-safe output token cap so thinking models and long LaTeX patches are not prematurely cut off."""
+        prov = (provider or "").strip().lower()
+        m = (model or "").strip().lower()
+        base_m = m.rsplit("/", 1)[-1]
+
+        if prov == "gemini" or "gemini" in base_m:
+            # Gemini 2.5 / 3 thinking models count thoughts inside maxOutputTokens; allow full 65536 budget.
+            if re.search(r"gemini-(?:2\.5|3|exp)", base_m):
+                return 65536 if streaming else 16384
+            return 8192
+
+        if prov == "claude" or base_m.startswith("claude"):
+            if re.search(r"claude-(?:sonnet-4|haiku-4|opus-4|4|3-7)", base_m):
+                return 32768 if streaming else 8192
+            if "3-5" in base_m or "3.5" in base_m:
+                return 8192
+            return 4096
+
+        if prov == "deepseek":
+            if "reasoner" in base_m or "-r1" in base_m or base_m.endswith("r1"):
+                return 32768
+            return 8192
+
+        if prov == "siliconflow":
+            if any(k in base_m for k in ("r1", "reasoner", "qwen3", "qwq")):
+                return 16384
+            return 8192
+
+        if prov in {"openai", "openrouter"}:
+            if re.match(r"^o[134](?:$|[-.])", base_m):
+                return 32768
+            if base_m.startswith(("gpt-4.1", "gpt-5")):
+                return 32768
+            if base_m.startswith("gpt-4o"):
+                return 16384
+            if "reasoner" in base_m or "-r1" in base_m:
+                return 32768
+            if prov == "openrouter":
+                return 16384
+        return None
+
+    @staticmethod
     def _detect_key_mismatch_hint(provider: str, key: str) -> Optional[str]:
         if not key:
             return None
@@ -524,8 +567,12 @@ class LLMClient:
             }
             if not self._is_openai_reasoning_model(eff_model):
                 payload["temperature"] = self.config.temperature
-            if provider in {"deepseek", "siliconflow"}:
-                payload["max_tokens"] = 8192
+            max_tok = self._recommended_max_output_tokens(provider, eff_model, streaming=False)
+            if max_tok:
+                if self._is_openai_reasoning_model(eff_model):
+                    payload["max_completion_tokens"] = max_tok
+                else:
+                    payload["max_tokens"] = max_tok
             resp = self._http_post_json(url, payload, headers)
             choices = resp.get("choices")
             if not isinstance(choices, list) or not choices:
@@ -599,9 +646,9 @@ class LLMClient:
         try:
             if "://127.0.0.1" in url or "://localhost" in url or "://[::1]" in url:
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                cm = opener.open(req, timeout=max(90, self.config.timeout))
+                cm = opener.open(req, timeout=max(120, self.config.timeout))
             else:
-                cm = urllib.request.urlopen(req, timeout=max(90, self.config.timeout), context=ctx)
+                cm = urllib.request.urlopen(req, timeout=max(120, self.config.timeout), context=ctx)
             with cm as resp:
                 for raw_line in resp:
                     line = raw_line.decode("utf-8", errors="replace").strip()
@@ -696,10 +743,15 @@ class LLMClient:
                 "messages": api_msgs,
                 "stream": True,
             }
-            if not self._is_openai_reasoning_model(eff_model):
+            is_reasoning_oa = self._is_openai_reasoning_model(eff_model)
+            if not is_reasoning_oa:
                 payload["temperature"] = self.config.temperature
-            if provider in {"deepseek", "siliconflow"}:
-                payload["max_tokens"] = 8192
+            max_tok = self._recommended_max_output_tokens(provider, eff_model, streaming=True)
+            if max_tok:
+                if is_reasoning_oa:
+                    payload["max_completion_tokens"] = max_tok
+                else:
+                    payload["max_tokens"] = max_tok
             if provider in {"openai", "deepseek", "siliconflow", "openrouter"}:
                 payload["stream_options"] = {"include_usage": True}
 
@@ -765,10 +817,15 @@ class LLMClient:
             try:
                 yield from _consume_openai_stream(payload)
             except RuntimeError as exc:
-                # Some custom / older OpenAI-compatible gateways reject stream_options or max_tokens -> retry cleanly
-                if ("stream_options" in payload or "max_tokens" in payload) and "HTTP 400" in str(exc) and not collected:
+                # Some custom / older OpenAI-compatible gateways reject stream_options or high max_tokens -> retry cleanly
+                if (
+                    ("stream_options" in payload or "max_tokens" in payload or "max_completion_tokens" in payload)
+                    and "HTTP 400" in str(exc)
+                    and not collected
+                ):
                     payload.pop("stream_options", None)
                     payload.pop("max_tokens", None)
+                    payload.pop("max_completion_tokens", None)
                     yield from _consume_openai_stream(payload)
                 else:
                     raise
@@ -786,34 +843,47 @@ class LLMClient:
                     for mime, b64 in norm_images:
                         parts.append({"inline_data": {"mime_type": mime, "data": b64}})  # type: ignore[dict-item]
                 contents.append({"role": g_role, "parts": parts})
+            g_max_tok = self._recommended_max_output_tokens("gemini", model, streaming=True) or 8192
             payload = {
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": contents,
-                "generationConfig": {"temperature": self.config.temperature, "maxOutputTokens": 8192},
+                "generationConfig": {"temperature": self.config.temperature, "maxOutputTokens": g_max_tok},
             }
-            for raw_data in self._http_post_sse_lines(url, payload, headers):
-                try:
-                    evt = json.loads(raw_data)
-                except json.JSONDecodeError:
-                    continue
-                um = evt.get("usageMetadata")
-                if isinstance(um, dict):
-                    prompt_tokens = int(um.get("promptTokenCount") or prompt_tokens)
-                    completion_tokens = int(um.get("candidatesTokenCount") or completion_tokens)
-                cands = evt.get("candidates")
-                if isinstance(cands, list) and cands:
-                    gfr = str(cands[0].get("finishReason") or "").upper() if isinstance(cands[0], dict) else ""
-                    if gfr == "MAX_TOKENS":
-                        hit_length_limit = True
-                    cobj = cands[0].get("content") if isinstance(cands[0], dict) else {}
-                    for p in (cobj.get("parts") if isinstance(cobj, dict) else []) or []:
-                        if isinstance(p, dict) and p.get("text"):
-                            if p.get("thought"):
-                                yield ("reasoning", str(p["text"]))
-                            else:
-                                piece = str(p["text"])
-                                collected.append(piece)
-                                yield ("delta", piece)
+
+            def _consume_gemini_stream(pl: Dict[str, object]) -> Iterator[Tuple[str, object]]:
+                nonlocal prompt_tokens, completion_tokens, hit_length_limit
+                for raw_data in self._http_post_sse_lines(url, pl, headers):
+                    try:
+                        evt = json.loads(raw_data)
+                    except json.JSONDecodeError:
+                        continue
+                    um = evt.get("usageMetadata")
+                    if isinstance(um, dict):
+                        prompt_tokens = int(um.get("promptTokenCount") or prompt_tokens)
+                        completion_tokens = int(um.get("candidatesTokenCount") or completion_tokens)
+                    cands = evt.get("candidates")
+                    if isinstance(cands, list) and cands:
+                        gfr = str(cands[0].get("finishReason") or "").upper() if isinstance(cands[0], dict) else ""
+                        if gfr == "MAX_TOKENS":
+                            hit_length_limit = True
+                        cobj = cands[0].get("content") if isinstance(cands[0], dict) else {}
+                        for p in (cobj.get("parts") if isinstance(cobj, dict) else []) or []:
+                            if isinstance(p, dict) and p.get("text"):
+                                if p.get("thought"):
+                                    yield ("reasoning", str(p["text"]))
+                                else:
+                                    piece = str(p["text"])
+                                    collected.append(piece)
+                                    yield ("delta", piece)
+
+            try:
+                yield from _consume_gemini_stream(payload)
+            except RuntimeError as exc:
+                if "HTTP 400" in str(exc) and not collected and g_max_tok > 8192:
+                    payload["generationConfig"] = {"temperature": self.config.temperature, "maxOutputTokens": 8192}
+                    yield from _consume_gemini_stream(payload)
+                else:
+                    raise
 
         elif protocol == "claude":
             url = f"{self.config.effective_base_url()}/messages"
@@ -832,37 +902,51 @@ class LLMClient:
                     c_msgs.append({"role": "user", "content": blocks})
                 else:
                     c_msgs.append({"role": m["role"], "content": m["content"]})
+            c_model = self.config.effective_model()
+            c_max_tok = self._recommended_max_output_tokens("claude", c_model, streaming=True) or 8192
             payload = {
-                "model": self.config.effective_model(),
-                "max_tokens": 8192,
+                "model": c_model,
+                "max_tokens": c_max_tok,
                 "temperature": self.config.temperature,
                 "system": system_prompt,
                 "messages": c_msgs,
                 "stream": True,
             }
-            for raw_data in self._http_post_sse_lines(url, payload, headers):
-                try:
-                    evt = json.loads(raw_data)
-                except json.JSONDecodeError:
-                    continue
-                etype = evt.get("type")
-                if etype == "message_start":
-                    u = (evt.get("message") or {}).get("usage") if isinstance(evt.get("message"), dict) else None
-                    if isinstance(u, dict):
-                        prompt_tokens = int(u.get("input_tokens") or prompt_tokens)
-                elif etype == "content_block_delta":
-                    delta = evt.get("delta") if isinstance(evt.get("delta"), dict) else {}
-                    if delta.get("type") == "text_delta" and delta.get("text"):
-                        piece = str(delta["text"])
-                        collected.append(piece)
-                        yield ("delta", piece)
-                elif etype == "message_delta":
-                    md = evt.get("delta") if isinstance(evt.get("delta"), dict) else {}
-                    if str(md.get("stop_reason") or "").lower() == "max_tokens":
-                        hit_length_limit = True
-                    u = evt.get("usage")
-                    if isinstance(u, dict):
-                        completion_tokens = int(u.get("output_tokens") or completion_tokens)
+
+            def _consume_claude_stream(pl: Dict[str, object]) -> Iterator[Tuple[str, object]]:
+                nonlocal prompt_tokens, completion_tokens, hit_length_limit
+                for raw_data in self._http_post_sse_lines(url, pl, headers):
+                    try:
+                        evt = json.loads(raw_data)
+                    except json.JSONDecodeError:
+                        continue
+                    etype = evt.get("type")
+                    if etype == "message_start":
+                        u = (evt.get("message") or {}).get("usage") if isinstance(evt.get("message"), dict) else None
+                        if isinstance(u, dict):
+                            prompt_tokens = int(u.get("input_tokens") or prompt_tokens)
+                    elif etype == "content_block_delta":
+                        delta = evt.get("delta") if isinstance(evt.get("delta"), dict) else {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            piece = str(delta["text"])
+                            collected.append(piece)
+                            yield ("delta", piece)
+                    elif etype == "message_delta":
+                        md = evt.get("delta") if isinstance(evt.get("delta"), dict) else {}
+                        if str(md.get("stop_reason") or "").lower() == "max_tokens":
+                            hit_length_limit = True
+                        u = evt.get("usage")
+                        if isinstance(u, dict):
+                            completion_tokens = int(u.get("output_tokens") or completion_tokens)
+
+            try:
+                yield from _consume_claude_stream(payload)
+            except RuntimeError as exc:
+                if "HTTP 400" in str(exc) and not collected and c_max_tok > 8192:
+                    payload["max_tokens"] = 8192
+                    yield from _consume_claude_stream(payload)
+                else:
+                    raise
         else:
             raise RuntimeError(f"Unsupported LLM provider: {provider}")
 
