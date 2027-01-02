@@ -12,14 +12,14 @@ window.HACHIMITEX_REF = {
     { id: "find", title: "页内查找", desc: "高亮全部匹配并支持正则与大小写切换", shortcut: "⌘F" },
     { id: "replace", title: "查找与替换", desc: "展开替换栏，支持单个替换或可撤回的「全部替换」", shortcut: "⌥⌘F" },
     { id: "global_search", title: "跨文件全局查找与替换", desc: "在多文件长论文（.tex / .bib / .sty）中一键定位与安全替换", shortcut: "⇧⌘F" },
-    { id: "ai_drawer", title: "打开 / 收起 AI 科研 Agent 抽屉（Cursor 模式）", desc: "流式对话 + @精准上下文 + 红删绿增 Diff 补丁卡片 + 拖图写代码", shortcut: "⌘L" },
+    { id: "ai_drawer", title: "打开 / 收起 AI 科研助手抽屉", desc: "流式对话 + @精准上下文 + 证明检查/推导辅助 + 红删绿增 Diff 补丁 + 拖图写代码", shortcut: "⌘L" },
     { id: "inline_edit", title: "AI 行内改写浮条（先看 Diff 再替换）", desc: "选中任意段落/公式按 ⌘I，输入改写指令即时对比红绿 Diff 并可 ⌘Z 撤回", shortcut: "⌘I" },
     { id: "autofix_loop", title: "自动修编译报错闭环（最多 3 轮自愈）", desc: "读 TeX 报错日志 → 自动补宏包/修源码 → 自动重编验证，直到编通 PDF", shortcut: "AI 抽屉" },
     { id: "research_agent", title: "防幻觉真文献调研写 Related Work", desc: "强制调用 DBLP / arXiv / Crossref / S2 检索真实论文写入 .bib 并核验 \\cite{}", shortcut: "AI 抽屉" },
     { id: "vision_ocr", title: "截图 AI 识公式 / 表格转 LaTeX", desc: "粘贴或拖入公式/表格截图，调用视觉模型一键生成 LaTeX 或三线表", shortcut: "工具栏" },
     { id: "history_diff", title: "可视化历史对比 & 红删蓝增 latexdiff PDF", desc: "对比本地快照或 Git 提交，支持按段还原及一键生成审稿修改痕迹 PDF", shortcut: "工具栏" },
     { id: "health_check", title: "投稿前一键「论文体检」", desc: "自动扫描断链引用、未引用图表、残留 TODO、严重超宽与低清图片", shortcut: "工具栏" },
-    { id: "templates_gallery", title: "顶会 / 期刊模板广场（11 套开箱模板）", desc: "可视化预览新建 NeurIPS / CVPR / IEEE / ACM / Elsevier / Beamer / 硕博论文 / Rebuttal", shortcut: "工具栏" },
+    { id: "templates_gallery", title: "数学期刊 / Beamer 模板广场（19 套 + 自定义模板）", desc: "内置 Elsevier / Springer / AMS / SIAM 数学期刊、5 套 Beamer 演示文稿、空白论文与顶会/硕博模板，并支持导入本地自定义模板", shortcut: "工具栏" },
     { id: "zotero", title: "Zotero 本地文献库一键同步", desc: "安全只读同步本地 Zotero 数据库或 Better BibTeX .bib 到项目文献库", shortcut: "⌘K" },
     { id: "jump_pdf", title: "源码正向跳至 PDF", desc: "将编辑器当前光标行定位到 PDF 对应段落并蓝色高亮（也可 ⌘+点击源码或双击行号）", shortcut: "⌘J" },
     { id: "jump_tex", title: "PDF 反向跳回源码", desc: "在高清分页预览页面上双击或 ⌘+点击任意公式/段落即可回到精确源码行", shortcut: "双击 PDF" },
@@ -42,9 +42,9 @@ window.HACHIMITEX_REF = {
 
   QUICK_GUIDE: [
     {
-      step: "01 · AI 科研 Agent（⌘L / ⌘I）",
-      title: "「LaTeX 界的 Cursor」流式改稿与 Diff 替换",
-      desc: "按 ⌘L 打开右侧 AI 抽屉，勾选 @选区 / @当前章节 / @编译报错 / @refs.bib 精准省 Token；AI 输出红删绿增 Diff 补丁卡片，一键「应用并重编」且自动进 ⌘Z 撤销栈。选中段落按 ⌘I 可呼出行内改写浮条。",
+      step: "01 · AI 科研助手（⌘L / ⌘I）",
+      title: "证明检查、公式推导与 Diff 精准替换",
+      desc: "按 ⌘L 打开右侧 AI 抽屉，勾选 @选区 / @本节 / @报错 / @文献 精准省 Token；辅助检查证明逻辑与符号一致性、补全推导并润色英文，输出红删绿增 Diff 补丁一键替换并重编（支持 ⌘Z 撤回）。选中段落按 ⌘I 呼出行内改写浮条。",
     },
     {
       step: "02 · 自动修报错 & 防幻觉写综述",
@@ -62,9 +62,9 @@ window.HACHIMITEX_REF = {
       desc: "工具栏「对比 Diff」可对比快照/Git 历史并按段还原，一键编译红删蓝增审稿对比 PDF；点「论文体检」扫断链引用、残留 TODO、超宽与低清图片；批注独立存本机库，导出投稿 .zip 零泄露。",
     },
     {
-      step: "05 · 多文件长论文 & 11 套顶会模板",
-      title: "全局搜索（⇧⌘F）+ 文件树右键 + 模板广场",
-      desc: "按 ⇧⌘F 跨文件全局查找替换；在项目文件树右键可切换主编译文件（main / appendix / rebuttal）、重命名、建子目录、拖入 .cls/.sty/图片并点图大图预览；点左上角 + 从 11 套顶会/期刊/PPT/Rebuttal 模板新建。",
+      step: "05 · 多文件长论文 & 模板广场（19 套 + 自定义）",
+      title: "全局搜索（⇧⌘F）+ 文件树右键 + 空白起步与自定义模板",
+      desc: "工作区默认保持空白；按 ⇧⌘F 跨文件查找替换，文件树右键可切换主文件、重命名、建子目录、拖入 .cls/.sty/图片；点左上角 + 从 19 套数学期刊 / Beamer 演示文稿 / 顶会模板新建，或导入自己的本地模板文件夹反复复用。",
     },
     {
       step: "06 · 丝滑预览、Zotero 与云端同步",

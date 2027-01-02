@@ -1,6 +1,6 @@
 # Hachimitex
 
-> **本地优先、Apple 极简设计的 AI 原生 LaTeX 论文编译工作台（「LaTeX 界的 Cursor」，macOS + Windows）**
+> **本地优先、Apple 极简设计的 AI 原生 LaTeX 科研写作工作台（面向数学与学术研究者，macOS + Windows）**
 
 ![Hachimitex Icon](ui/assets/icon.png)
 
@@ -9,14 +9,14 @@
 - **官网下载页**：https://hachimitex.pages.dev（已开启 Cloudflare 边缘加速与断点续传）
 - **GitHub Releases**：https://github.com/shilinli48-ux/Hachimitex/releases/latest
   - **macOS（Apple Silicon / Intel 通用版）**：`Hachimitex-macOS.dmg` / `Hachimitex-macOS.zip`（已内置 Universal Tectonic 与原生 PDFKit，开箱即编译）
-  - **Windows（64 位绿色版）**：`Hachimitex-Windows-x64.zip`（解压后双击 `Hachimitex.exe`，已内置 Tectonic + PyMuPDF + 纯 Python SyncTeX，无需先装 TeX）
+  - **Windows（64 位）**：`Hachimitex-Windows-x64.zip`（解压后双击 `Hachimitex.exe`，已内置 Tectonic + PyMuPDF + 纯 Python SyncTeX，无需先装 TeX）
   - **已装老版本（v0.3.5+）**：直接在软件内点「设置 / 帮助 → 检查更新」，1 秒拉取约 300 KB 增量包即可原地升级，所有本地论文、API Key 与登录状态自动保留。
 
 ---
 
-## 核心特性（v0.4.0）
+## 核心特性（v0.4.1）
 
-### 一、AI 科研 Agent（「LaTeX 界的 Cursor」）
+### 一、AI 科研助手与数学证明辅助
 - **右侧可折叠 AI 对话抽屉（`⌘L` / `Ctrl+L`）**：支持 DeepSeek / Google Gemini / OpenAI / Claude / 硅基流动 / OpenRouter / Ollama 全协议真流式 SSE 吐字与实时 Token 消耗统计；提供 `@选区` / `@当前章节` / `@编译报错` / `@refs.bib` / `@全文` 精准上下文胶囊，只发必要片段大幅省钱。
 - **Diff 补丁卡片 + 行内改写浮条（`⌘I` / `Ctrl+I`）**：AI 修改直接渲染为「红删绿增 Diff 卡片」，支持单处/全部「应用替换」与「应用并重编」，自动进入 `⌘Z` 撤销栈；选中任意段落或公式按 `⌘I` 可呼出行内改写浮条，原地看 Diff 后一键接受。
 - **自动修编译报错闭环（最多 3 轮自愈）**：编译报错时一键点击「🛠️ 自动修报错」，Agent 自动先建安全快照 → 读取 TeX 日志 → 补宏包/修源码 → 自动重编验证，直到编通 PDF。
@@ -32,7 +32,7 @@
 - **审稿大修神器：可视化历史 Diff + 红删蓝增 `latexdiff` PDF**：对照任意本地快照或 Git 提交，红绿高亮查看修改并支持按段还原；一键编译「红删蓝增」审稿对比 PDF（无系统 `latexdiff` CLI 时自动启用内置纯 Python 学术 Diff 引擎，免装 Perl）。
 - **真正的多文件长论文管理**：`⇧⌘F` 跨文件全局查找与安全替换；文件树右键切换主编译文件（`main.tex` / `appendix.tex` / `rebuttal.tex`）、重命名/移动、新建子目录、拖拽导入 `.cls`/`.sty`/图片、点击图片大图预览。
 - **丝滑自动编译 + 锁滚动位置 + 四种分屏 + 副屏独立 PDF**：顶部 ⚡ 开关支持停手 1.5 秒后台静默重编，重编后稳稳停在当前页绝不跳回第 1 页，报错保留上一版 PDF 不白屏；支持左右分屏、上 PDF 下源码、仅源码、仅 PDF 与一键弹出独立 PDF 窗口；编辑区与 PDF 中缝配备显式 `→` / `←` 双向 SyncTeX 跳转箭头。
-- **11 套顶会/期刊可视化模板广场**：内置 IEEE、NeurIPS/ICML、CVPR（多文件）、ACM SIGCONF、Elsevier SCI、中文硕博论文、中文核心期刊、Beamer 组会 PPT、学术简历 CV、审稿回复 Rebuttal、排错演示，全部开箱即编译。
+- **空白起步 + 19 套数学期刊与 Beamer 模板广场（支持导入自定义模板）**：默认工作区像 Overleaf 一样保持干净空白；模板广场内置空白论文、**Elsevier / Springer / AMS / SIAM** 数学期刊、**5 套常见 Beamer 演示文稿**（Metropolis 极简风 / Madrid / Warsaw / CambridgeUS / 中文答辩），以及 IEEE、NeurIPS/ICML、CVPR、ACM、中文硕博、简历、审稿回复与排错示例，并支持将本地 `.cls` / Beamer 文件夹导入为「我的模板」长期复用。
 - **投稿前一键「论文体检」+ 非侵入批注 / TODO + Zotero 联动**：一键扫描断链 `\ref`/`\cite`、未引用图表与文献、残留 `TODO`/`???`、严重 `Overfull \hbox` 与低清位图；批注独立存在本机 SQLite，导出 arXiv 投稿 `.zip` 时零泄露；`⌘K` 集成四源在线检索与本机 Zotero（只读临时副本不锁死进程）一键同步。
 - **按需单段互译（`⌥+点击` / `⌥T`）**：AST 占位符完整保护公式与引用，译文弹窗内置离线 MathML 公式渲染。
 
@@ -69,7 +69,7 @@ open dist/Hachimitex.app
 # 直接运行
 .\launch_win.bat
 
-# 或打包独立绿色版 dist\Hachimitex\Hachimitex.exe
+# 或打包 Windows 独立版 dist\Hachimitex\Hachimitex.exe
 .\desktop\build_win.ps1
 ```
 

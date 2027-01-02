@@ -67,7 +67,7 @@
     diffTargetFile: "",
     diffBaseline: null,
     tplCategory: "全部",
-    selectedTplId: "ieee_conference",
+    selectedTplId: "elsevier_journal",
     commentsData: { comments: [], inline_todos: [] },
     pendingCommentQuote: "",
     zoteroSources: [],
@@ -1212,6 +1212,52 @@
         <rect x="95" y="59" width="60" height="4" rx="1.5" fill="${stroke}" opacity="0.18" stroke="none"/>
       </svg>`;
     }
+    if (kind === "blank") {
+      return `<svg viewBox="0 0 180 76" fill="none">
+        <rect x="46" y="14" width="88" height="6" rx="2" fill="currentColor" opacity="0.32"/>
+        <rect x="68" y="24" width="44" height="3.5" rx="1.5" fill="currentColor" opacity="0.18"/>
+        <rect x="24" y="38" width="132" height="3.5" rx="1.5" fill="currentColor" opacity="0.12"/>
+        <rect x="24" y="46" width="108" height="3.5" rx="1.5" fill="currentColor" opacity="0.10"/>
+        <rect x="24" y="54" width="76" height="3.5" rx="1.5" fill="currentColor" opacity="0.08"/>
+      </svg>`;
+    }
+    if (kind === "slides_modern") {
+      return `<svg viewBox="0 0 180 76" fill="none">
+        <rect x="10" y="6" width="160" height="14" rx="2.5" fill="#23373b" opacity="0.88"/>
+        <rect x="18" y="11" width="68" height="4" rx="1.5" fill="#ffffff" opacity="0.85"/>
+        <line x1="10" y1="21" x2="170" y2="21" stroke="#eb811b" stroke-width="2"/>
+        <rect x="18" y="29" width="128" height="4" rx="1.5" fill="currentColor" opacity="0.24"/>
+        <rect x="18" y="37" width="104" height="4" rx="1.5" fill="currentColor" opacity="0.18"/>
+        <rect x="18" y="47" width="144" height="18" rx="3" fill="#eb811b" opacity="0.13"/>
+        <rect x="26" y="53" width="96" height="4" rx="1.5" fill="currentColor" opacity="0.26"/>
+      </svg>`;
+    }
+    if (kind === "slides_nav") {
+      return `<svg viewBox="0 0 180 76" fill="none">
+        <rect x="10" y="5" width="160" height="9" rx="2" fill="#1d3d78" opacity="0.82"/>
+        <rect x="16" y="8" width="26" height="3" rx="1" fill="#ffffff" opacity="0.8"/>
+        <rect x="48" y="8" width="26" height="3" rx="1" fill="#ffffff" opacity="0.45"/>
+        <rect x="80" y="8" width="26" height="3" rx="1" fill="#ffffff" opacity="0.45"/>
+        <rect x="10" y="14" width="160" height="10" fill="#2d5da8" opacity="0.24"/>
+        <rect x="18" y="17.5" width="76" height="3.5" rx="1" fill="#1d3d78" opacity="0.7"/>
+        <rect x="18" y="31" width="144" height="15" rx="3" fill="#007aff" opacity="0.12"/>
+        <rect x="24" y="36" width="106" height="4" rx="1.5" fill="currentColor" opacity="0.28"/>
+        <rect x="18" y="52" width="120" height="4" rx="1.5" fill="currentColor" opacity="0.18"/>
+        <rect x="18" y="60" width="98" height="4" rx="1.5" fill="currentColor" opacity="0.16"/>
+      </svg>`;
+    }
+    if (kind === "slides_crimson") {
+      return `<svg viewBox="0 0 180 76" fill="none">
+        <rect x="10" y="6" width="160" height="13" rx="2.5" fill="#8b1e24" opacity="0.14"/>
+        <rect x="18" y="10.5" width="84" height="4.5" rx="1.5" fill="#8b1e24" opacity="0.78"/>
+        <rect x="18" y="26" width="144" height="14" rx="3" fill="#8b1e24" opacity="0.10"/>
+        <rect x="24" y="31" width="110" height="4" rx="1.5" fill="currentColor" opacity="0.26"/>
+        <rect x="18" y="46" width="118" height="4" rx="1.5" fill="currentColor" opacity="0.18"/>
+        <rect x="10" y="64" width="53" height="6" rx="1" fill="#8b1e24" opacity="0.72"/>
+        <rect x="63" y="64" width="54" height="6" rx="1" fill="#8b1e24" opacity="0.35"/>
+        <rect x="117" y="64" width="53" height="6" rx="1" fill="#8b1e24" opacity="0.18"/>
+      </svg>`;
+    }
     if (kind === "slides") {
       return `<svg viewBox="0 0 180 76" fill="none">
         <rect x="12" y="6" width="156" height="14" rx="3" fill="#007aff" opacity="0.24"/>
@@ -1267,12 +1313,36 @@
     </svg>`;
   }
 
+  const OTHER_TPL_CATS = new Set(["空白模板", "学术简历", "审稿回复", "演示示例"]);
+
   function renderTemplatesGalleryGrid() {
     const grid = $("tplGalleryGrid");
     if (!grid) return;
     const all = state.templates || [];
     const cat = proState.tplCategory;
-    const list = cat === "全部" ? all : all.filter((t) => (t.category || "") === cat);
+    let list = all;
+    if (cat === "其他") {
+      list = all.filter((t) => OTHER_TPL_CATS.has(t.category || ""));
+    } else if (cat === "我的模板") {
+      list = all.filter((t) => Boolean(t.is_custom) || t.category === "我的模板");
+    } else if (cat !== "全部") {
+      list = all.filter((t) => (t.category || "") === cat);
+    }
+
+    if (list.length === 0 && cat === "我的模板") {
+      grid.innerHTML = `<div class="tpl-empty-custom">
+        <div>还没有添加自定义模板。你可以导入期刊官网下载的 <code>.cls</code> 模板包、学校学位模板或自定义 Beamer 文件夹，以后随时一键复用。</div>
+        <button type="button" id="btnEmptyImportCustomTpl" class="btn btn-tinted">+ 导入本地模板文件夹</button>
+      </div>`;
+      if ($("btnEmptyImportCustomTpl")) {
+        $("btnEmptyImportCustomTpl").addEventListener("click", () => importCustomTemplateFromDisk());
+      }
+      if ($("tplSelectedSummary")) {
+        $("tplSelectedSummary").textContent = "点击上方「+ 导入本地模板」可添加你自己的 LaTeX / Beamer 模板。";
+      }
+      return;
+    }
+
     if (!list.some((t) => t.id === proState.selectedTplId) && list.length > 0) {
       proState.selectedTplId = list[0].id;
     }
@@ -1280,7 +1350,11 @@
     grid.innerHTML = list
       .map((t) => {
         const selected = t.id === proState.selectedTplId;
+        const delBtn = t.is_custom
+          ? `<button type="button" class="tpl-card-del" data-deltpl="${escapeHtml(t.id)}" title="删除此自定义模板" aria-label="删除模板">×</button>`
+          : "";
         return `<div class="tpl-card ${selected ? "selected" : ""}" data-tplid="${escapeHtml(t.id)}">
+          ${delBtn}
           <div class="tpl-preview-paper">${renderTemplateWireframeSvg(t.preview_kind || "single_col")}</div>
           <div class="tpl-card-head">
             <span class="tpl-card-title">${escapeHtml(t.name)}</span>
@@ -1292,9 +1366,27 @@
       .join("");
 
     grid.querySelectorAll(".tpl-card").forEach((card) => {
-      card.addEventListener("click", () => {
+      card.addEventListener("click", (e) => {
+        if (e.target && e.target.closest(".tpl-card-del")) return;
         proState.selectedTplId = card.dataset.tplid;
         renderTemplatesGalleryGrid();
+      });
+    });
+
+    grid.querySelectorAll(".tpl-card-del").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const tid = btn.dataset.deltpl;
+        if (!tid || !window.confirm("确定从「我的模板」中删除此自定义模板吗？（不会影响已创建的论文项目）")) return;
+        try {
+          const res = await api("POST", `/api/templates/${encodeURIComponent(tid)}/delete`, {});
+          state.templates = res.templates || state.templates.filter((x) => x.id !== tid);
+          if (typeof App.populateTemplateDropdown === "function") App.populateTemplateDropdown();
+          renderTemplatesGalleryGrid();
+          showToast("已删除自定义模板");
+        } catch (err) {
+          showToast(`删除失败：${err.message}`, 3600);
+        }
       });
     });
 
@@ -1304,14 +1396,58 @@
     }
   }
 
-  function openTemplatesGallery() {
-    proState.tplCategory = "全部";
+  async function importCustomTemplateFromDisk() {
+    try {
+      const res = await api("POST", "/api/templates/import-folder", {});
+      if (res.cancelled) return;
+      state.templates = res.templates || state.templates;
+      if (typeof App.populateTemplateDropdown === "function") App.populateTemplateDropdown();
+      proState.tplCategory = "我的模板";
+      if (res.template && res.template.id) proState.selectedTplId = res.template.id;
+      document.querySelectorAll("#tplCategoryTabs .seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.tplcat === "我的模板");
+      });
+      renderTemplatesGalleryGrid();
+      showToast(`✅ 已添加自定义模板：${res.template ? res.template.name : ""}`, 3200);
+    } catch (err) {
+      showToast(`导入模板失败：${err.message}`, 4000);
+    }
+  }
+
+  async function saveCurrentProjectAsTemplate() {
+    if (!state.currentProject) return showToast("当前未打开项目");
+    const defaultName = `${state.currentProject.name}（模板）`;
+    const name = window.prompt("保存为自定义模板名称：", defaultName);
+    if (!name || !name.trim()) return;
+    if (state.dirty) await saveCurrentFile(true);
+    try {
+      const res = await api("POST", "/api/templates/save-project", {
+        project_id: state.currentProject.id,
+        name: name.trim(),
+      });
+      state.templates = res.templates || state.templates;
+      if (typeof App.populateTemplateDropdown === "function") App.populateTemplateDropdown();
+      proState.tplCategory = "我的模板";
+      if (res.template && res.template.id) proState.selectedTplId = res.template.id;
+      document.querySelectorAll("#tplCategoryTabs .seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.tplcat === "我的模板");
+      });
+      renderTemplatesGalleryGrid();
+      showToast(`✅ 已保存到「我的模板」：${name.trim()}`, 3200);
+    } catch (err) {
+      showToast(`保存模板失败：${err.message}`, 4000);
+    }
+  }
+
+  function openTemplatesGallery(initialCategory = "全部") {
+    proState.tplCategory = initialCategory || "全部";
     document.querySelectorAll("#tplCategoryTabs .seg-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.tplcat === "全部");
+      b.classList.toggle("active", b.dataset.tplcat === proState.tplCategory);
     });
     if ($("tplGalleryProjName")) $("tplGalleryProjName").value = "";
     const loggedIn = Boolean(state.github && state.github.logged_in);
     if ($("tplGallerySyncRow")) $("tplGallerySyncRow").classList.toggle("hidden", !loggedIn);
+    if ($("btnSaveCurAsTpl")) $("btnSaveCurAsTpl").classList.toggle("hidden", !state.currentProject);
     renderTemplatesGalleryGrid();
     openModal("modalTemplatesGallery");
     setTimeout(() => {
@@ -1327,6 +1463,13 @@
         renderTemplatesGalleryGrid();
       });
     });
+
+    if ($("btnImportCustomTpl")) {
+      $("btnImportCustomTpl").addEventListener("click", () => importCustomTemplateFromDisk());
+    }
+    if ($("btnSaveCurAsTpl")) {
+      $("btnSaveCurAsTpl").addEventListener("click", () => saveCurrentProjectAsTemplate());
+    }
 
     if ($("btnConfirmTplGallery")) {
       $("btnConfirmTplGallery").addEventListener("click", async () => {

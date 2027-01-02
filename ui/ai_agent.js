@@ -1,8 +1,8 @@
-/* Hachimitex "Cursor for LaTeX" Research Agent Frontend Controller
+/* Hachimitex AI Research Assistant Controller (tailored for Mathematics & Academic Writing)
  * - Right collapsible AI Drawer (⌘L) with live SSE streaming + live Token counter
  * - Targeted @context pills (@selection / @section / @errors / @bib / @file) to minimize tokens
  * - Visual Red-Del / Green-Add Diff Patch Cards with fuzzy apply, ⌘Z undo, and Apply & Recompile
- * - Cursor-style Floating Inline Edit Bar (⌘I)
+ * - Floating Inline Edit Bar (⌘I)
  * - Autonomous 3-Round Self-Healing Compile Error Loop
  * - Anti-Hallucination Grounded Related Work Agent (DBLP/Crossref/arXiv/S2 -> .bib -> verified \cite{})
  * - Multimodal Image Drag/Paste into AI Drawer -> LaTeX code & Patch Card
@@ -82,11 +82,7 @@
     if (!chip) return;
     const llm = (state.settings && state.settings.llm) || {};
     const prov = llm.provider || "demo";
-    if (prov === "demo") {
-      chip.textContent = "离线演示（点右上角✨绑 Key）";
-    } else {
-      chip.textContent = `${prov} · ${llm.model || "default"}`;
-    }
+    chip.textContent = prov === "demo" ? "离线演示" : (llm.model || prov);
   }
 
   /* ---------- Drawer Open / Close (⌘L) ---------- */
@@ -118,8 +114,8 @@
     if (inp) {
       inp.placeholder =
         agState.mode === "research"
-          ? "输入研究主题，AI 将先检索 DBLP/arXiv/Crossref 真实论文写入 .bib，再撰写零幻觉 Related Work…"
-          : "问怎么改、让 AI 输出 Diff 补丁，或直接 ⌘V / 拖入公式与表格截图…（Enter 发送）";
+          ? "输入主题，检索真实文献写入 .bib 并写综述…"
+          : "输入需求，或拖入公式 / 表格截图…";
     }
     if (agState.mode === "research") {
       agState.activeContexts.add("bib");
@@ -158,11 +154,11 @@
       pill.classList.toggle("active", agState.activeContexts.has(k));
       if (k === "errors") pill.classList.toggle("has-err", hasErr);
       if (k === "selection") {
-        pill.textContent = sel.trim() ? `@选区(${sel.length}字)` : "@选区";
+        pill.textContent = sel.trim() ? `@选区(${sel.length})` : "@选区";
       }
       if (k === "bib") {
         const cnt = ((state.bibInfo && state.bibInfo.entries) || []).length;
-        pill.textContent = cnt > 0 ? `@refs.bib(${cnt})` : "@refs.bib";
+        pill.textContent = cnt > 0 ? `@文献(${cnt})` : "@文献";
       }
     });
 
@@ -394,38 +390,34 @@
     if (!container) return;
     container.innerHTML = `
       <div class="ai-welcome">
-        <div class="ai-welcome-title">✦ Hachimitex 科研 Agent</div>
-        <div class="ai-welcome-sub">
-          专为 LaTeX 打造的 Cursor 式科研助手：支持 <strong>@精准引用上下文</strong> 省 Token、输出 <strong>红删绿增 Diff 卡片</strong> 一键替换并重编、<strong>防幻觉真文献调研</strong> 写 Related Work，以及 <strong>最多 3 轮编译自愈闭环</strong>。
-        </div>
+        <div class="ai-welcome-title">AI 数学与科研助手</div>
+        <div class="ai-welcome-sub">检查证明逻辑与符号一致性、补全公式推导、真文献检索与 Diff 一键替换。</div>
         <div class="ai-starter-list">
-          <button type="button" class="ai-starter-btn" data-starter="polish">✨ 润色当前章节学术表达，并输出 Diff 补丁</button>
-          <button type="button" class="ai-starter-btn" data-starter="research">🔍 检索真实顶会/arXiv 论文写入 .bib，撰写防幻觉 Related Work</button>
-          <button type="button" class="ai-starter-btn" data-starter="autofix">🛠️ 自动诊断并修复当前编译报错（最多 3 轮自愈）</button>
-          <button type="button" class="ai-starter-btn" data-starter="table">▦ 把下方实验指标整理成标准 booktabs 三线表补丁</button>
+          <button type="button" class="ai-starter-btn" data-starter="proof_check">检查当前证明逻辑、假设条件与符号一致性</button>
+          <button type="button" class="ai-starter-btn" data-starter="derive">补全公式推导与不等式放缩，规范 align 排版</button>
+          <button type="button" class="ai-starter-btn" data-starter="research">检索真实数学文献写入 .bib 并梳理背景</button>
+          <button type="button" class="ai-starter-btn" data-starter="polish">润色数学论文英文表达并生成 Diff 补丁</button>
         </div>
       </div>
     `;
     container.querySelectorAll(".ai-starter-btn").forEach((b) => {
       b.addEventListener("click", () => {
         const s = b.dataset.starter;
-        if (s === "autofix") {
-          runAutofixLoop();
+        if (s === "proof_check") {
+          setAgentMode("chat");
+          sendAgentMessage("请逐行审阅当前章节的定理陈述与证明过程：检查假设条件是否充分、边界/正则性要求有无遗漏、前后数学符号与引用编号是否一致；如有笔误或可严谨化之处，请给出精确的 Diff 补丁。");
+        } else if (s === "derive") {
+          setAgentMode("chat");
+          sendAgentMessage("请帮我检查并补全当前章节中的关键公式推导与不等式放缩步骤，使用规范的 align / aligned 排版和 \\eqref 引用，并输出可直接替换的 Diff 补丁。");
         } else if (s === "research") {
           setAgentMode("research");
           if ($("aiInput")) {
-            $("aiInput").value = "请结合当前论文主题检索 5 篇代表性真实论文写入 .bib，并撰写一段严谨的 Related Work 补丁";
+            $("aiInput").value = "请结合当前论文主题检索 5 篇代表性真实数学文献写入 .bib，并撰写一段严谨的文献背景与动机梳理补丁";
             $("aiInput").focus();
           }
         } else if (s === "polish") {
           setAgentMode("chat");
-          sendAgentMessage("请帮我优化当前章节的学术表达与逻辑衔接，保留所有公式和引用，并给出可直接替换的 Diff 补丁。");
-        } else if (s === "table") {
-          setAgentMode("chat");
-          if ($("aiInput")) {
-            $("aiInput").value = "帮我把下面的实验数据整理成 IEEE/NeurIPS 风格的 booktabs 三线表并标粗最优值：\n";
-            $("aiInput").focus();
-          }
+          sendAgentMessage("请按 Elsevier / Springer / AMS 数学期刊风格润色当前章节的英文表述与逻辑衔接，严格保留所有数学符号、公式编号与引用，输出可直接应用的 Diff 补丁。");
         }
       });
     });
@@ -629,12 +621,16 @@
   }
 
   /* ---------- Send Streaming Agent Turn ---------- */
+  const ICON_SEND = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7"/></svg>`;
+  const ICON_STOP = `<svg viewBox="0 0 16 16" fill="currentColor"><rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.5"/></svg>`;
+
   function setSendBtnStreaming(streaming) {
     agState.streaming = streaming;
     const btn = $("btnAiSend");
     if (!btn) return;
-    btn.textContent = streaming ? "停止" : "发送";
-    btn.className = streaming ? "btn btn-xs btn-subtle" : "btn btn-xs btn-primary";
+    btn.innerHTML = streaming ? ICON_STOP : ICON_SEND;
+    btn.dataset.tip = streaming ? "停止" : "发送|Enter";
+    btn.className = streaming ? "icon-btn icon-btn-sm" : "icon-btn icon-btn-sm icon-btn-primary";
   }
 
   async function sendAgentMessage(overridePrompt = null) {
@@ -766,7 +762,7 @@
 
     agState.messages.push({
       role: "user",
-      content: "🛠️ 启动自动修编译报错闭环（最多 3 轮：读日志 → 补宏包/修源码 → 自动重编验证）",
+      content: "自动修复当前编译报错（最多 3 轮自愈验证）",
       contexts: ["errors"],
     });
     const botMsg = {
@@ -914,7 +910,7 @@
     agState.inlineEdit.running = true;
     $("btnRunInlineEdit").disabled = true;
     $("btnRunInlineEdit").textContent = "生成中…";
-    $("inlineEditStatus").textContent = "正在生成精准改写并计算红删绿增 Diff…";
+    $("inlineEditStatus").textContent = "正在生成 Diff…";
     $("inlineEditStatus").classList.remove("hidden");
     $("inlineEditDiffBox").classList.add("hidden");
     $("inlineEditActions").classList.add("hidden");
@@ -946,7 +942,7 @@
     } finally {
       agState.inlineEdit.running = false;
       $("btnRunInlineEdit").disabled = false;
-      $("btnRunInlineEdit").textContent = "生成 Diff";
+      $("btnRunInlineEdit").textContent = "生成";
     }
   }
 

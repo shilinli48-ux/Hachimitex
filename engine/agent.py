@@ -1,4 +1,4 @@
-"""Hachimitex Research Agent ("Cursor for LaTeX") Engine.
+"""Hachimitex Research Agent Engine (tailored for Mathematics & Academic Publishing).
 
 Capabilities:
 1. Targeted Context Slicing (@selection / @section / @errors / @bib / @file) to save tokens.
@@ -346,17 +346,17 @@ def _agent_system_prompt(current_file: str, research_mode: bool = False, verifie
     if research_mode and verified_keys is not None:
         key_list = ", ".join(f"`{k}`" for k in verified_keys) if verified_keys else "（当前未检索到新条目，请勿编造引用）"
         return (
-            "你是 Hachimitex 科研论文 Agent（「LaTeX 界的 Cursor」），当前处于【防幻觉真文献调研模式】。\n"
+            "你是 Hachimitex 学术论文与数学科研助手，当前处于【防幻觉真文献调研模式】。\n"
             "系统刚刚已经通过 DBLP / Crossref / arXiv / Semantic Scholar 检索并把真实论文写入了项目的 `.bib` 文件。\n"
             f"**绝对禁令（Anti-Hallucination Rule）**：你在正文和补丁中**只能**使用以下真实已验证的 cite key：{key_list}。\n"
             "**严禁凭记忆编造任何未出现在上述列表中的论文、作者、年份或 `\\cite{{...}}` key！**\n"
-            "请结合这些真实论文，撰写学术严谨、逻辑连贯的 Related Work 段落，并通过 `<hachimitex_patch>` 输出可直接替换/插入的 LaTeX 补丁。\n\n"
+            "请结合这些真实论文，撰写学术严谨、逻辑连贯的文献综述 / Introduction 背景段落，并通过 `<hachimitex_patch>` 输出可直接替换/插入的 LaTeX 补丁。\n\n"
             + patch_rules
         )
 
     return (
-        "你是 Hachimitex 内置的学术 LaTeX AI 科研助手（「LaTeX 界的 Cursor」），擅长 IEEE / NeurIPS / CVPR / Nature / 中文核心与硕博论文写作、数学推导、三线表排版和 TeX 排错。\n"
-        "请用简洁、专业、直接的中文回复（代码与英文论文本体保持地道学术英语）。\n\n"
+        "你是 Hachimitex 内置的数学与学术 LaTeX 科研助手，精通纯数学与应用数学论文写作（Elsevier / Springer / AMS / SIAM / 中文数学期刊与硕博论文），擅长检查定理证明逻辑严密性与符号一致性、补全数学推导与不等式放缩、规范 `amsthm`/`amsmath`/`align` 排版及 TeX 报错修复。\n"
+        "请用简洁、严谨、直接的中文回复（代码与英文论文正文保持顶级数学期刊风格，严格保护已有记号、公式编号、`\eqref{{}}` 与 `\cite{{}}`）。\n\n"
         + patch_rules
     )
 
@@ -646,14 +646,14 @@ def run_inline_edit(
     instruction: str,
     surrounding_context: str = "",
 ) -> Dict[str, object]:
-    """Fast `⌘I` Cursor-style inline edit returning original, revised, visual diff, and token usage."""
+    """Fast `⌘I` inline edit returning original, revised, visual diff, and token usage."""
     t0 = time.time()
     client = LLMClient(llm_config)
     sys_prompt = (
-        "You are an expert LaTeX inline editor (like Cursor Cmd+K).\n"
+        "You are an expert mathematical and academic LaTeX editor.\n"
         "Rewrite ONLY the provided LaTeX selection according to the user's instruction.\n"
         "Rules:\n"
-        "- Preserve valid LaTeX syntax, math formulas, \\label{}, \\ref{}, and \\cite{} unless asked to modify them.\n"
+        "- Preserve mathematical rigor, notation consistency, valid LaTeX syntax, \\label{}, \\ref{}, \\eqref{}, and \\cite{} unless asked to modify them.\n"
         "- Output ONLY the replacement LaTeX snippet (NO markdown fences, NO commentary, NO preamble)."
     )
     user_prompt = (

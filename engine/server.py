@@ -60,14 +60,20 @@ from .packages import analyze_packages, inject_missing_packages
 from .parser import parse_latex
 from .sync import WorkspaceStore
 from .synctex import forward_sync, inverse_sync
-from .templates import STARTER_TEMPLATE_IDS, TEMPLATES
+from .templates import LEGACY_DEMO_TEMPLATE_IDS, STARTER_TEMPLATE_IDS, TEMPLATES
 from .updater import check_for_updates, download_and_apply_hot_update
 from .version import APP_VERSION
 from .zotero import detect_zotero_sources, read_external_bib_file, read_zotero_sqlite
 
 
 class AppContext:
-    def __init__(self, app_root: Path, data_dir: Path, pdfrender_bin: Optional[Path] = None) -> None:
+    def __init__(
+        self,
+        app_root: Path,
+        data_dir: Path,
+        pdfrender_bin: Optional[Path] = None,
+        seed_demos: bool = False,
+    ) -> None:
         self.app_root = app_root
         self.ui_dir = app_root / "ui"
         self.data_dir = data_dir
@@ -85,14 +91,17 @@ class AppContext:
         self.relaunch_callback: Optional[object] = None
         self._oauth_lock = threading.Lock()
         self.pending_web_oauth: Dict[str, Dict[str, object]] = {}
-        self._bootstrap_templates()
+        if seed_demos:
+            self._bootstrap_templates(LEGACY_DEMO_TEMPLATE_IDS)
+        else:
+            if STARTER_TEMPLATE_IDS:
+                self._bootstrap_templates(STARTER_TEMPLATE_IDS)
+            self._cleanup_untouched_legacy_demos()
 
-    def _bootstrap_templates(self) -> None:
-        """Seed the 3 starter templates on first run so the user can test immediately.
-        Register in reverse order so `ieee_conference` (clean compiling paper) has the newest timestamp and opens first.
-        """
+    def _bootstrap_templates(self, template_ids: Tuple[str, ...]) -> None:
+        """Optionally seed starter demo projects (used only when explicitly requested)."""
         existing = {p["id"] for p in self.store.list_projects()}
-        for tpl_id in reversed(STARTER_TEMPLATE_IDS):
+        for tpl_id in reversed(template_ids):
             if tpl_id in existing or tpl_id not in TEMPLATES:
                 continue
             tpl = TEMPLATES[tpl_id]
@@ -109,6 +118,82 @@ class AppContext:
                 main_file=str(tpl["main_file"]),
                 template_id=tpl_id,
             )
+
+    def _cleanup_untouched_legacy_demos(self) -> None:
+        """One-time migration: remove unmodified auto-seeded legacy demo projects so upgraded users
+        get the same clean Overleaf-style workspace while preserving any project the user edited or synced.
+        """
+        if self.store.get_setting("cleaned_legacy_demos_v1"):
+            return
+        managed_root = self.store.projects_dir.resolve()
+        for pid in LEGACY_DEMO_TEMPLATE_IDS:
+            proj = self.store.get_project(pid)
+            if not proj:
+                continue
+            pdir = Path(str(proj["path"])).resolve()
+            if managed_root not in pdir.parents:
+                continue
+            if (pdir / ".git").exists():
+                continue
+            if self.store.list_snapshots(pid) or self.store.list_comments(pid):
+                continue
+            tpl = TEMPLATES.get(pid)
+            if not tpl:
+                continue
+            expected_files = tpl.get("files") or {}
+            # Check that the user never edited or added custom files to this demo project
+            untouched = True
+            if pdir.exists():
+                actual_files = {
+                    str(p.relative_to(pdir)).replace("\\", "/"): p
+                    for p in pdir.rglob("*")
+                    if p.is_file() and not any(part.startswith(".") or part == "_build" for part in p.relative_to(pdir).parts)
+                }
+                if set(actual_files.keys()) != set(expected_files.keys()):
+                    untouched = False
+                else:
+                    for rel, fp in actual_files.items():
+                        try:
+                            if fp.read_text(encoding="utf-8") != str(expected_files[rel]):
+                                untouched = False
+                                break
+                        except OSError:
+                            untouched = False
+                            break
+            if untouched:
+                try:
+                    self.store.delete_project(pid, delete_files=True)
+                except Exception:
+                    pass
+        self.store.set_setting("cleaned_legacy_demos_v1", True)
+
+    def list_all_templates(self) -> list:
+        """Return built-in templates followed by user-imported custom templates."""
+        items = [
+            {
+                "id": t["id"],
+                "name": t["name"],
+                "category": t.get("category", "论文模板"),
+                "badge": t.get("badge", ""),
+                "preview_kind": t.get("preview_kind", "single_col"),
+                "description": t["description"],
+                "is_custom": False,
+            }
+            for t in TEMPLATES.values()
+        ]
+        for ct in self.store.list_custom_templates():
+            items.append(
+                {
+                    "id": ct["id"],
+                    "name": ct["name"],
+                    "category": ct.get("category", "我的模板"),
+                    "badge": ct.get("badge", "自定义模板"),
+                    "preview_kind": ct.get("preview_kind", "single_col"),
+                    "description": ct.get("description", ""),
+                    "is_custom": True,
+                }
+            )
+        return items
 
     def llm_config(self) -> LLMConfig:
         s = self.store.resolve_llm_secret()
@@ -500,19 +585,13 @@ def make_handler(ctx: AppContext):
                         "engines": engines,
                         "pdfrender": has_raster,
                         "settings": ctx.store.get_all_settings(),
-                        "templates": [
-                            {
-                                "id": t["id"],
-                                "name": t["name"],
-                                "category": t.get("category", "论文模板"),
-                                "badge": t.get("badge", ""),
-                                "preview_kind": t.get("preview_kind", "single_col"),
-                                "description": t["description"],
-                            }
-                            for t in TEMPLATES.values()
-                        ],
+                        "templates": ctx.list_all_templates(),
                     },
                 )
+                return
+
+            if path == "/api/templates":
+                self._send_json(200, {"templates": ctx.list_all_templates()})
                 return
 
             if path == "/api/update/check":
@@ -1173,7 +1252,7 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, {"ok": True, "elapsed_ms": int((time.time() - t0) * 1000), **res})
                 return
 
-            # 5e. "Cursor for LaTeX" Research Agent — Streaming Chat / Grounded Related Work / Multimodal Image-to-Code
+            # 5e. AI Research Assistant — Streaming Chat / Grounded Literature / Multimodal Image-to-Code
             if path == "/api/ai/agent/stream":
                 proj_id = str(body.get("project_id") or "").strip()
                 proj = ctx.store.get_project(proj_id) if proj_id else None
@@ -1217,7 +1296,7 @@ def make_handler(ctx: AppContext):
                         pass
                 return
 
-            # 5f. Cursor-style Inline Edit (⌘I)
+            # 5f. Floating Inline Edit (⌘I)
             if path == "/api/ai/inline-edit":
                 current_file = str(body.get("current_file") or "main.tex")
                 selection = str(body.get("selection") or "")
@@ -1303,20 +1382,34 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, {"ok": True, "file": rel_file, "match_mode": how, "content": updated})
                 return
 
-            # 6. Create project from template or Open existing local LaTeX folder!
+            # 6. Create project from built-in/custom template, delete project, manage custom templates, or open local folder
             if path == "/api/projects/create":
                 name = str(body.get("name", "未命名论文")).strip() or "未命名论文"
-                tpl_id = str(body.get("template_id", "ieee_conference"))
-                tpl = TEMPLATES.get(tpl_id, TEMPLATES["ieee_conference"])
+                tpl_id = str(body.get("template_id", "blank_article"))
                 slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", name).strip("_") or "paper"
                 proj_id = f"{slug}_{os.urandom(3).hex()}"
                 pdir = ctx.store.projects_dir / proj_id
                 pdir.mkdir(parents=True, exist_ok=True)
-                for fname, content in tpl["files"].items():
-                    fp = pdir / fname
-                    fp.parent.mkdir(parents=True, exist_ok=True)
-                    fp.write_text(str(content), encoding="utf-8")
-                proj = ctx.store.register_project(proj_id, name, pdir, str(tpl["main_file"]), tpl_id)
+
+                custom_tpl = ctx.store.get_custom_template_dir(tpl_id)
+                if custom_tpl:
+                    cmeta, cfiles = custom_tpl
+                    for src_fp in cfiles.rglob("*"):
+                        if src_fp.is_file():
+                            rel = src_fp.relative_to(cfiles)
+                            dst = pdir / rel
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(src_fp, dst)
+                    main_file = str(cmeta.get("main_file") or "main.tex")
+                else:
+                    tpl = TEMPLATES.get(tpl_id, TEMPLATES["blank_article"])
+                    for fname, content in tpl["files"].items():
+                        fp = pdir / fname
+                        fp.parent.mkdir(parents=True, exist_ok=True)
+                        fp.write_text(str(content), encoding="utf-8")
+                    main_file = str(tpl["main_file"])
+
+                proj = ctx.store.register_project(proj_id, name, pdir, main_file, tpl_id)
                 ws_note = ""
                 if body.get("sync_to_workspace"):
                     try:
@@ -1326,6 +1419,63 @@ def make_handler(ctx: AppContext):
                     except Exception as exc:
                         ws_note = f"本地已建好，同步云端工作区失败：{exc}"
                 self._send_json(200, {"project": proj, "workspace_note": ws_note})
+                return
+
+            m_proj_del = re.fullmatch(r"/api/projects/([^/]+)/delete", path)
+            if m_proj_del:
+                pid = m_proj_del.group(1)
+                try:
+                    res = ctx.store.delete_project(pid, delete_files=bool(body.get("delete_files")))
+                    self._send_json(200, res)
+                except ValueError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
+
+            if path == "/api/templates/import-folder":
+                folder = str(body.get("folder_path", "")).strip()
+                if not folder:
+                    picked = _pick_local_folder_native("选择要添加到模板广场的本地 LaTeX 模板文件夹")
+                    if not picked:
+                        self._send_json(200, {"cancelled": True})
+                        return
+                    folder = picked
+                try:
+                    meta = ctx.store.import_custom_template_from_folder(
+                        Path(folder),
+                        name=str(body.get("name", "")).strip(),
+                        description=str(body.get("description", "")).strip(),
+                    )
+                    self._send_json(200, {"ok": True, "template": meta, "templates": ctx.list_all_templates()})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if path == "/api/templates/save-project":
+                pid = str(body.get("project_id", "")).strip()
+                proj = ctx.store.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "项目不存在"})
+                    return
+                try:
+                    meta = ctx.store.import_custom_template_from_folder(
+                        Path(str(proj["path"])),
+                        name=str(body.get("name", "")).strip() or f"{proj['name']}（模板）",
+                        description=str(body.get("description", "")).strip(),
+                        main_file_hint=str(proj.get("main_file") or "main.tex"),
+                    )
+                    self._send_json(200, {"ok": True, "template": meta, "templates": ctx.list_all_templates()})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            m_tpl_del = re.fullmatch(r"/api/templates/([^/]+)/delete", path)
+            if m_tpl_del:
+                tid = m_tpl_del.group(1)
+                try:
+                    ctx.store.delete_custom_template(tid)
+                    self._send_json(200, {"ok": True, "templates": ctx.list_all_templates()})
+                except ValueError as exc:
+                    self._send_json(404, {"error": str(exc)})
                 return
 
             if path == "/api/projects/open-folder":

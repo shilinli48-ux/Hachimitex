@@ -137,6 +137,8 @@ class WorkspaceStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.projects_dir = self.data_dir / "projects"
         self.projects_dir.mkdir(parents=True, exist_ok=True)
+        self.custom_templates_dir = self.data_dir / "custom_templates"
+        self.custom_templates_dir.mkdir(parents=True, exist_ok=True)
         self.workspace_repo_dir = self.data_dir / "workspace_repo"
         self.vault_dir = self.data_dir / "cloud_vault"
         self.vault_dir.mkdir(parents=True, exist_ok=True)
@@ -624,6 +626,152 @@ class WorkspaceStore:
             )
             conn.commit()
         return self.get_project(project_id) or {}
+
+    def delete_project(self, project_id: str, delete_files: bool = False) -> Dict[str, object]:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError("项目不存在")
+        pdir = Path(str(proj["path"])).resolve()
+        managed_root = self.projects_dir.resolve()
+        is_managed = managed_root in pdir.parents
+        with self._conn() as conn:
+            conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+            conn.execute("DELETE FROM snapshots WHERE project_id = ?", (project_id,))
+            conn.execute("DELETE FROM project_comments WHERE project_id = ?", (project_id,))
+            conn.commit()
+        files_deleted = False
+        if delete_files and is_managed and pdir.exists():
+            shutil.rmtree(pdir, ignore_errors=True)
+            files_deleted = True
+        return {"ok": True, "id": project_id, "files_deleted": files_deleted, "was_managed": is_managed}
+
+    # ---------- User Custom Templates (Saved in data_dir/custom_templates/) ----------
+    def list_custom_templates(self) -> List[Dict[str, object]]:
+        out: List[Dict[str, object]] = []
+        if not self.custom_templates_dir.exists():
+            return out
+        for d in sorted(self.custom_templates_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            meta_file = d / "template.json"
+            if not d.is_dir() or not meta_file.is_file():
+                continue
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                if not isinstance(meta, dict) or not meta.get("id"):
+                    continue
+                meta["is_custom"] = True
+                out.append(meta)
+            except Exception:
+                continue
+        return out
+
+    def get_custom_template_dir(self, template_id: str) -> Optional[Tuple[Dict[str, object], Path]]:
+        tid = re.sub(r"[^a-zA-Z0-9_-]", "", (template_id or "").strip())
+        if not tid:
+            return None
+        tdir = (self.custom_templates_dir / tid).resolve()
+        root = self.custom_templates_dir.resolve()
+        if root not in tdir.parents or not tdir.is_dir():
+            return None
+        meta_file = tdir / "template.json"
+        files_dir = tdir / "files"
+        if not meta_file.is_file() or not files_dir.is_dir():
+            return None
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        return meta, files_dir
+
+    def import_custom_template_from_folder(
+        self,
+        src_dir: Path,
+        name: str = "",
+        description: str = "",
+        main_file_hint: str = "",
+    ) -> Dict[str, object]:
+        src = src_dir.expanduser().resolve()
+        if not src.is_dir():
+            raise ValueError(f"目录不存在: {src}")
+
+        allowed_exts = TEXT_EXTS | ASSET_EXTS | {".def", ".cfg", ".fd", ".ttf", ".otf", ".bib", ".cls", ".sty", ".bst"}
+        ignore_dirs = {".git", "_build", "__pycache__", ".vscode", ".idea", "node_modules"}
+        ignore_exts = {".aux", ".log", ".out", ".toc", ".nav", ".snm", ".bbl", ".blg", ".fls", ".fdb_latexmk", ".gz", ".synctex", ".xdv", ".dvi"}
+
+        collected: List[Tuple[Path, Path]] = []
+        for p in sorted(src.rglob("*")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(src)
+            if any(part.startswith(".") or part in ignore_dirs for part in rel.parts):
+                continue
+            ext = p.suffix.lower()
+            if ext in ignore_exts:
+                continue
+            if ext not in allowed_exts:
+                continue
+            try:
+                if p.stat().st_size > MAX_ASSET_BYTES:
+                    continue
+            except OSError:
+                continue
+            collected.append((rel, p))
+
+        if not collected:
+            raise ValueError("该文件夹中未找到有效的 .tex / .cls / .sty / .bib 或插图文件")
+
+        tex_rels = [str(rel).replace("\\", "/") for rel, _ in collected if rel.suffix.lower() == ".tex"]
+        main_file = main_file_hint.strip() if (main_file_hint and main_file_hint in tex_rels) else ""
+        if not main_file:
+            for rel, p in collected:
+                if rel.suffix.lower() == ".tex":
+                    try:
+                        if "\\documentclass" in p.read_text(encoding="utf-8", errors="ignore"):
+                            main_file = str(rel).replace("\\", "/")
+                            break
+                    except OSError:
+                        pass
+        if not main_file:
+            main_file = tex_rels[0] if tex_rels else "main.tex"
+
+        # Detect whether this template is a Beamer slide deck for preview wireframe
+        preview_kind = "single_col"
+        main_path = src / main_file
+        if main_path.is_file():
+            head = main_path.read_text(encoding="utf-8", errors="ignore")[:1200]
+            if "{beamer}" in head:
+                preview_kind = "slides"
+            elif "twocolumn" in head or "IEEEtran" in head or "sigconf" in head:
+                preview_kind = "two_col"
+
+        clean_name = (name or "").strip() or src.name
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", clean_name).strip("_")[:28] or "custom"
+        tpl_id = f"custom_{slug}_{os.urandom(3).hex()}"
+        dest_root = self.custom_templates_dir / tpl_id
+        files_dir = dest_root / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        for rel, p in collected:
+            dst = files_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, dst)
+
+        meta: Dict[str, object] = {
+            "id": tpl_id,
+            "name": clean_name,
+            "category": "我的模板",
+            "badge": f"自定义 · {len(collected)} 文件",
+            "preview_kind": preview_kind,
+            "description": (description or "").strip() or f"用户导入模板（主文件 {main_file}，共 {len(collected)} 个文件）",
+            "main_file": main_file,
+            "is_custom": True,
+            "created_at": time.time(),
+        }
+        (dest_root / "template.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        return meta
+
+    def delete_custom_template(self, template_id: str) -> Dict[str, object]:
+        found = self.get_custom_template_dir(template_id)
+        if not found:
+            raise ValueError("自定义模板不存在")
+        _, files_dir = found
+        shutil.rmtree(files_dir.parent, ignore_errors=True)
+        return {"ok": True, "id": template_id}
 
     # ---------- Non-Intrusive Project Comments & TODOs (Never pollutes .tex files!) ----------
     def list_comments(self, project_id: str) -> List[Dict[str, object]]:

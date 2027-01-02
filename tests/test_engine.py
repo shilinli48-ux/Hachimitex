@@ -223,7 +223,7 @@ A & B & C \\
         import io
 
         with tempfile.TemporaryDirectory() as tmp:
-            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
             handler_cls = make_handler(ctx)
 
             def invoke(method: str, path: str, body: dict | None = None):
@@ -429,7 +429,7 @@ A & B & C \\
         import io
 
         with tempfile.TemporaryDirectory() as tmp:
-            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
             handler_cls = make_handler(ctx)
 
             def invoke(method: str, path: str, body: dict | None = None):
@@ -608,7 +608,7 @@ A & B & C \\
         import io
 
         with tempfile.TemporaryDirectory() as tmp:
-            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
             handler_cls = make_handler(ctx)
 
             def invoke(method: str, path: str, body: dict | None = None):
@@ -761,7 +761,7 @@ A & B & C \\
         intro_para_line = ieee_src[:intro_para_start].count("\n") + 1
 
         with tempfile.TemporaryDirectory() as tmp:
-            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
             handler_cls = make_handler(ctx)
 
             def invoke(method: str, path: str, body: dict | None = None):
@@ -839,7 +839,7 @@ A & B & C \\
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
             handler_cls = make_handler(ctx)
 
             def invoke(method: str, path: str, body: dict | None = None):
@@ -997,8 +997,11 @@ A & B & C \\
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
-            # Default fresh-install project should be ieee_conference (clean compiling template), not autofix_demo
+            ctx_blank = AppContext(ROOT, tmp_path / "appdata_blank", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            # Default fresh-install workspace starts completely blank (Overleaf-style)
+            self.assertEqual(ctx_blank.store.list_projects(), [])
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
+            # When optional demos are seeded, ieee_conference comes first
             projects = ctx.store.list_projects()
             self.assertEqual(projects[0]["id"], "ieee_conference")
 
@@ -1179,7 +1182,7 @@ A & B & C \\
                 return 404, {"message": f"Not mocked: {method} {url}"}
 
             # Machine 1 (e.g. Mac): OAuth Device Login -> Auto-Create Private Repo -> Initial Push
-            ctx_mac = AppContext(ROOT, tmp_path / "mac_data", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx_mac = AppContext(ROOT, tmp_path / "mac_data", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
             handler_cls = make_handler(ctx_mac)
 
             def invoke(method: str, path: str, body: dict | None = None):
@@ -1470,7 +1473,7 @@ A & B & C \\
         import io
 
         with tempfile.TemporaryDirectory() as tmp:
-            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx = AppContext(ROOT, Path(tmp) / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
             handler_cls = make_handler(ctx)
 
             def invoke(method: str, path: str, body: dict | None = None):
@@ -1883,7 +1886,7 @@ A & B & C \\
             }
 
             # Device 1 (Mac): sign in, add ieee_conference into single hachimitex-workspace repo!
-            ctx1 = AppContext(ROOT, tmp_path / "device1", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx1 = AppContext(ROOT, tmp_path / "device1", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
             ctx1.store.save_github_session("gho_fake_token_1234", {"login": "alice", "name": "Alice"})
 
             with mock.patch.object(GitHubClient, "ensure_workspace_repo", return_value=fake_repo), \
@@ -2271,7 +2274,7 @@ A & B & C \\
         # 5. HTTP SSE tests: Grounded Related Work Agent + Multimodal Image + ⌘I Inline Edit + 3-Round Autofix Loop
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            ctx = AppContext(ROOT, tmp_path / "appdata", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
             handler_cls = make_handler(ctx)
 
             def invoke(method: str, path: str, body: dict | None = None):
@@ -2417,6 +2420,133 @@ A & B & C \\
                 self.assertTrue(af_done["fixed"], f"Auto-fix loop failed to self-heal: {af_done.get('message')}")
                 self.assertTrue(af_done["source_build"]["has_pdf"])
                 self.assertIn("\\end{itemize}", af_done["updated_source"])
+
+    def test_27_blank_workspace_custom_templates_and_beamer(self) -> None:
+        """Verify Overleaf-style blank fresh workspace, untouched demo migration, 5 Beamer decks, custom templates, and safe delete."""
+        import io
+
+        # 1. Verify gallery contains blank_article, 4 math journals, and 5 Beamer decks
+        self.assertGreaterEqual(len(TEMPLATES), 19)
+        for tid in (
+            "blank_article",
+            "elsevier_journal",
+            "springer_math",
+            "ams_math",
+            "siam_math",
+            "beamer_modern",
+            "beamer_slides",
+            "beamer_warsaw",
+            "beamer_cambridge",
+            "beamer_zh_defense",
+        ):
+            self.assertIn(tid, TEMPLATES)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 2. Brand-new workspace starts 100% blank
+            ctx = AppContext(ROOT, tmp_path / "clean_data", PDFRENDER_BIN if PDFRENDER_BIN.exists() else None)
+            self.assertEqual(ctx.store.list_projects(), [])
+
+            handler_cls = make_handler(ctx)
+
+            def invoke(method: str, path: str, body: dict | None = None):
+                payload = json.dumps(body).encode("utf-8") if body is not None else b""
+                out_buf = io.BytesIO()
+                status_holder = {"code": 0}
+
+                class FakeHandler(handler_cls):
+                    def __init__(self):
+                        self.path = path
+                        self.command = method
+                        self.headers = {"Content-Length": str(len(payload))}
+                        self.rfile = io.BytesIO(payload)
+                        self.wfile = out_buf
+                        self.close_connection = False
+
+                    def send_response(self, code, message=None):
+                        status_holder["code"] = code
+
+                    def send_header(self, k, v):
+                        pass
+
+                    def end_headers(self):
+                        pass
+
+                    def log_message(self, fmt, *args):
+                        pass
+
+                h = FakeHandler()
+                if method == "GET":
+                    h.do_GET()
+                else:
+                    h.do_POST()
+                return status_holder["code"], json.loads(out_buf.getvalue().decode("utf-8"))
+
+            # 3. Import a local folder as a reusable custom template -> appears in /api/templates
+            my_tpl_dir = tmp_path / "my_university_beamer"
+            my_tpl_dir.mkdir()
+            (my_tpl_dir / "slides.tex").write_text(
+                "\\documentclass[aspectratio=169]{beamer}\n\\begin{document}\n\\begin{frame}{Custom}Hello\\end{frame}\n\\end{document}\n",
+                encoding="utf-8",
+            )
+            (my_tpl_dir / "slides.aux").write_text("% junk should be ignored\n", encoding="utf-8")
+
+            code, imp = invoke("POST", "/api/templates/import-folder", {"folder_path": str(my_tpl_dir), "name": "我的课题组 Beamer"})
+            self.assertEqual(code, 200)
+            ctid = imp["template"]["id"]
+            self.assertEqual(imp["template"]["main_file"], "slides.tex")
+            self.assertEqual(imp["template"]["preview_kind"], "slides")
+            self.assertTrue(any(t["id"] == ctid and t.get("is_custom") for t in imp["templates"]))
+
+            # 4. Create project from custom template & from blank_article
+            code, created = invoke("POST", "/api/projects/create", {"name": "Seminar_2027", "template_id": ctid})
+            self.assertEqual(code, 200)
+            pid = created["project"]["id"]
+            pdir = Path(str(created["project"]["path"]))
+            self.assertTrue((pdir / "slides.tex").exists())
+            self.assertFalse((pdir / "slides.aux").exists())
+
+            # 5. Save an existing project as another custom template & delete custom template
+            code, saved_tpl = invoke("POST", "/api/templates/save-project", {"project_id": pid, "name": "讨论班复用模板"})
+            self.assertEqual(code, 200)
+            stid = saved_tpl["template"]["id"]
+            code, del_tpl = invoke("POST", f"/api/templates/{ctid}/delete", {})
+            self.assertEqual(code, 200)
+            self.assertFalse(any(t["id"] == ctid for t in del_tpl["templates"]))
+            self.assertTrue(any(t["id"] == stid for t in del_tpl["templates"]))
+
+            # 6. Delete managed project removes folder; deleting external opened folder NEVER deletes user's disk files!
+            ext_dir = tmp_path / "external_paper"
+            ext_dir.mkdir()
+            (ext_dir / "main.tex").write_text("\\documentclass{article}\\begin{document}Hi\\end{document}", encoding="utf-8")
+            code, ext_res = invoke("POST", "/api/projects/open-folder", {"folder_path": str(ext_dir)})
+            self.assertEqual(code, 200)
+            ext_pid = ext_res["project"]["id"]
+
+            code, del_m = invoke("POST", f"/api/projects/{pid}/delete", {"delete_files": True})
+            self.assertEqual(code, 200)
+            self.assertTrue(del_m["files_deleted"])
+            self.assertFalse(pdir.exists())
+
+            code, del_e = invoke("POST", f"/api/projects/{ext_pid}/delete", {"delete_files": True})
+            self.assertEqual(code, 200)
+            self.assertFalse(del_e["files_deleted"])
+            self.assertTrue((ext_dir / "main.tex").exists())
+
+            # 7. Legacy untouched demo cleanup migration removes untouched demos but preserves user-edited demo!
+            mig_dir = tmp_path / "legacy_upgrade"
+            ctx_old = AppContext(ROOT, mig_dir, PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=True)
+            self.assertEqual(len(ctx_old.store.list_projects()), 3)
+            # Simulate user editing zh_thesis so it MUST be preserved
+            zh_proj = ctx_old.store.get_project("zh_thesis")
+            assert zh_proj is not None
+            zh_main = Path(str(zh_proj["path"])) / "main.tex"
+            zh_main.write_text(zh_main.read_text(encoding="utf-8") + "\n% user edited!\n", encoding="utf-8")
+
+            ctx_upgraded = AppContext(ROOT, mig_dir, PDFRENDER_BIN if PDFRENDER_BIN.exists() else None, seed_demos=False)
+            remaining_ids = {p["id"] for p in ctx_upgraded.store.list_projects()}
+            self.assertEqual(remaining_ids, {"zh_thesis"})
 
 
 if __name__ == "__main__":
